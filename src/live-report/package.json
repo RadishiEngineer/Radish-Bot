@@ -1,0 +1,8 @@
+{
+  "name": "stream-robot-live-report",
+  "version": "1.0.0",
+  "description": "StarBot 直播报告生成器（Node.js 实现，作为 StreamBot 的 ESM 子包集成；AGPL-3.0 衍生作品）",
+  "type": "module",
+  "main": "src/index.js",
+  "license": "AGPL-3.0-only"
+}

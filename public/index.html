@@ -1,0 +1,686 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Stream-Robot 管理中心</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" aria-label="主导航">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="5"/><path d="m8 5 2-2m6 2-2-2M8 11h.01M16 11h.01M8.5 15.2c2.1 1.1 4.9 1.1 7 0"/></svg>
+        </span>
+        <span>
+          <strong>Stream-Robot</strong>
+          <small>管理中心</small>
+        </span>
+      </div>
+
+      <nav class="nav-list">
+        <button class="nav-item is-active" type="button" data-view-target="overview" aria-current="page" aria-label="概览" title="概览">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>
+          <span>概览</span>
+        </button>
+        <button class="nav-item" type="button" data-view-target="rooms" aria-label="监听管理" title="监听管理">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="8" cy="8" r="3"/><circle cx="17" cy="8" r="3"/><path d="M2.5 20c.4-4 2.2-6 5.5-6s5.1 2 5.5 6M13 15.2c1-.8 2.3-1.2 4-1.2 3.1 0 4.6 2 5 6"/></svg>
+          <span>监听管理</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-bottom">
+        <button class="nav-item nav-item-settings" type="button" data-view-target="settings" aria-label="设置" title="设置">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1-2.9 2.9-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.6v.1h-4V21a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.8.3l-.1.1-2.9-2.9.1-.1a1.7 1.7 0 0 0 .3-1.8A1.7 1.7 0 0 0 3 14H3v-4h.1a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1 2.9-2.9.1.1a1.7 1.7 0 0 0 1.8.3 1.7 1.7 0 0 0 1-1.6V3h4v.1a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.8-.3l.1-.1 2.9 2.9-.1.1a1.7 1.7 0 0 0-.3 1.8 1.7 1.7 0 0 0 1.6 1h.1v4H21a1.7 1.7 0 0 0-1.6 1Z"/></svg>
+          <span>设置</span>
+        </button>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <section class="page-view is-active" data-view="overview">
+        <header class="page-header hero-header">
+          <p class="eyebrow">STREAM ROBOT</p>
+          <h1>今天也保持连接。</h1>
+          <p class="page-description">快速确认服务状态与监听规模，其他配置各归其位。</p>
+        </header>
+
+        <div class="overview-grid">
+          <article class="metric-card metric-card-primary">
+            <div class="metric-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 12.6a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0M12 20h.01"/></svg>
+            </div>
+            <div class="metric-copy">
+              <span class="metric-label">连接状态</span>
+              <div id="napcat-status" class="status-badge status-unknown">
+                <span class="status-dot"></span>
+                <span class="status-text">检测中...</span>
+              </div>
+              <p>NapCat OneBot 服务</p>
+            </div>
+          </article>
+
+          <article class="metric-card">
+            <div class="metric-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="8" cy="8" r="3"/><circle cx="17" cy="8" r="3"/><path d="M2.5 20c.4-4 2.2-6 5.5-6s5.1 2 5.5 6M13 15.2c1-.8 2.3-1.2 4-1.2 3.1 0 4.6 2 5 6"/></svg>
+            </div>
+            <div class="metric-copy">
+              <span class="metric-label">监听对象</span>
+              <strong id="room-count" class="metric-value">0</strong>
+              <p>已配置的主播与群聊</p>
+            </div>
+          </article>
+        </div>
+
+        <section class="content-card live-overview-card" aria-labelledby="live-overview-title">
+          <div class="section-heading">
+            <div>
+              <h2 id="live-overview-title">正在直播</h2>
+              <p>仅按主播列出当前开播的监听对象，不关联 QQ 群号。</p>
+            </div>
+            <span id="live-room-count" class="live-overview-count">0 位主播</span>
+          </div>
+          <div id="live-rooms-list" class="live-rooms-list" aria-live="polite">
+            <div class="empty-state">正在获取直播状态...</div>
+          </div>
+        </section>
+
+        <div class="quick-actions">
+          <button id="btn-check-now" class="btn btn-primary" type="button">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+            立即检查
+          </button>
+          <button id="btn-refresh-status" class="btn btn-secondary" type="button">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 8A7 7 0 0 1 18.7 7M17.9 16A7 7 0 0 1 5.3 17"/></svg>
+            刷新状态
+          </button>
+        </div>
+      </section>
+
+      <section class="page-view" data-view="rooms" hidden>
+        <header class="page-header page-header-row">
+          <div>
+            <p class="eyebrow">MONITORING</p>
+            <h1>监听管理</h1>
+            <p class="page-description">管理主播、通知群与每个对象的独立配置。</p>
+          </div>
+          <button id="btn-open-add-room" class="btn btn-primary" type="button">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 5v14M5 12h14"/></svg>
+            添加监听对象
+          </button>
+        </header>
+
+        <section class="content-card rooms-card">
+          <div class="section-heading">
+            <div>
+              <h2>全部监听对象</h2>
+              <p>共 <span id="rooms-heading-count">0</span> 个对象</p>
+            </div>
+          </div>
+          <div id="rooms-list" class="rooms-list">
+            <div class="empty-state">正在加载...</div>
+          </div>
+        </section>
+      </section>
+
+      <section class="page-view" data-view="templates" hidden>
+        <header class="page-header">
+          <p class="eyebrow">MESSAGES</p>
+          <h1>通知模板</h1>
+          <p class="page-description">分别编辑开播与下播消息，点击变量即可插入。</p>
+        </header>
+
+        <div class="segmented-tabs" role="tablist" aria-label="通知模板类型">
+          <button class="template-tab is-active" type="button" role="tab" aria-selected="true" data-template-target="live">开播通知</button>
+          <button class="template-tab" type="button" role="tab" aria-selected="false" data-template-target="offline">下播通知</button>
+        </div>
+
+        <section class="content-card template-panel is-active" data-template-panel="live">
+          <div class="section-heading">
+            <div><h2>开播通知模板</h2><p>发送开播提醒时使用的全局默认内容。</p></div>
+          </div>
+          <div class="template-layout">
+            <div class="template-editor-column">
+              <label class="field-label" for="template-textarea">消息内容</label>
+              <textarea id="template-textarea" class="template-textarea" rows="10" placeholder="在此输入消息模板..."></textarea>
+              <div class="template-vars" aria-label="可用变量">
+                <button class="var-chip" type="button" title="插入 {{title}}" data-insert-var="title">直播标题</button>
+                <button class="var-chip" type="button" title="插入 {{url}}" data-insert-var="url">直播地址</button>
+                <button class="var-chip" type="button" title="插入 {{roomId}}" data-insert-var="roomId">房间号</button>
+                <button class="var-chip" type="button" title="插入 {{name}}" data-insert-var="name">主播名称</button>
+                <button class="var-chip" type="button" title="插入 {{cover:image}}" data-insert-var="cover:image">直播封面</button>
+              </div>
+              <p class="field-hint">变量将自动替换为直播标题、地址、房间号、主播名称与封面。</p>
+            </div>
+            <aside class="template-options">
+              <h3>发送选项</h3>
+              <label class="setting-row compact-setting">
+                <span><strong>@全体成员</strong><small>发送开播提醒时通知全群</small></span>
+                <span class="toggle"><input type="checkbox" id="toggle-atall-live"><span class="toggle-slider"></span></span>
+              </label>
+              <label class="field-label" for="preview-room-select">预览对象</label>
+              <select id="preview-room-select" class="form-control"><option value="">选择预览对象...</option></select>
+            </aside>
+          </div>
+          <div class="card-actions">
+            <button id="btn-save-template" class="btn btn-primary" type="button">保存模板</button>
+            <button id="btn-preview-template" class="btn btn-secondary" type="button">预览效果</button>
+            <button id="btn-reset-template" class="btn btn-quiet" type="button">恢复默认</button>
+          </div>
+        </section>
+
+        <section class="content-card template-panel" data-template-panel="offline" hidden>
+          <div class="section-heading">
+            <div><h2>下播通知模板</h2><p>直播结束时使用的全局默认内容。</p></div>
+          </div>
+          <div class="template-layout">
+            <div class="template-editor-column">
+              <label class="field-label" for="offline-template-textarea">消息内容</label>
+              <textarea id="offline-template-textarea" class="template-textarea" rows="10" placeholder="在此输入下播通知模板..."></textarea>
+              <div class="template-vars" aria-label="可用变量">
+                <button class="var-chip" type="button" title="插入 {{title}}" data-insert-offline-var="title">直播标题</button>
+                <button class="var-chip" type="button" title="插入 {{url}}" data-insert-offline-var="url">直播地址</button>
+                <button class="var-chip" type="button" title="插入 {{roomId}}" data-insert-offline-var="roomId">房间号</button>
+                <button class="var-chip" type="button" title="插入 {{name}}" data-insert-offline-var="name">主播名称</button>
+                <button class="var-chip" type="button" title="插入 {{duration}}" data-insert-offline-var="duration">直播时长</button>
+                <button class="var-chip" type="button" title="插入 {{cover:image}}" data-insert-offline-var="cover:image">直播封面</button>
+              </div>
+              <p class="field-hint">除通用变量外，还可使用 {{duration}} 显示本次直播时长。</p>
+            </div>
+            <aside class="template-options">
+              <h3>发送选项</h3>
+              <label class="setting-row compact-setting">
+                <span><strong>@全体成员</strong><small>发送下播通知时通知全群</small></span>
+                <span class="toggle"><input type="checkbox" id="toggle-atall-offline"><span class="toggle-slider"></span></span>
+              </label>
+              <label class="field-label" for="preview-offline-room-select">预览对象</label>
+              <select id="preview-offline-room-select" class="form-control"><option value="">选择预览对象...</option></select>
+            </aside>
+          </div>
+          <div class="card-actions">
+            <button id="btn-save-offline-template" class="btn btn-primary" type="button">保存模板</button>
+            <button id="btn-preview-offline-template" class="btn btn-secondary" type="button">预览效果</button>
+            <button id="btn-reset-offline-template" class="btn btn-quiet" type="button">恢复默认</button>
+          </div>
+        </section>
+      </section>
+
+      <section class="page-view" data-view="settings" hidden>
+        <header class="page-header">
+          <p class="eyebrow">PREFERENCES</p>
+          <h1>默认设置</h1>
+          <p class="page-description">更改全站默认值；已保存的个性化设置不会被这里的修改覆盖。</p>
+        </header>
+
+        <div class="settings-tabs" role="tablist" aria-label="设置分类">
+          <button class="settings-tab is-active" type="button" role="tab" aria-selected="true" data-settings-tab="basic">基础设置</button>
+          <button class="settings-tab" type="button" role="tab" aria-selected="false" data-settings-tab="moderation">群管理</button>
+          <button class="settings-tab" type="button" role="tab" aria-selected="false" data-settings-tab="runtime">运行参数</button>
+          <button class="settings-tab" type="button" role="tab" aria-selected="false" data-settings-tab="ai-provider">大模型配置</button>
+        </div>
+
+        <div class="settings-stack settings-tab-panel" data-settings-panel="basic">
+          <section class="content-card settings-section">
+            <div class="section-heading"><div><h2>直播监测</h2><p>控制轮询、开播与下播通知。</p></div></div>
+            <label class="setting-row">
+              <span><strong>启用机器人轮询</strong><small>定时检查所有监听对象的直播状态</small></span>
+              <span class="toggle"><input type="checkbox" id="toggle-enabled"><span class="toggle-slider"></span></span>
+            </label>
+            <label class="setting-row">
+              <span><strong>开播通知</strong><small>主播开播后发送通知</small></span>
+              <span class="toggle"><input type="checkbox" id="toggle-live-notify"><span class="toggle-slider"></span></span>
+            </label>
+            <label class="setting-row">
+              <span><strong>下播通知</strong><small>主播结束直播后发送通知</small></span>
+              <span class="toggle"><input type="checkbox" id="toggle-offline-notify"><span class="toggle-slider"></span></span>
+            </label>
+          </section>
+
+          <section class="content-card settings-section">
+            <div class="section-heading"><div><h2>AI 托管</h2><p>@ 或引用机器人回复继续聊天；预设回复优先，未命中时交给已接入的大模型。每位成员保留最近 6 轮对话，20 分钟无交流后失效。</p></div></div>
+            <label class="setting-row">
+              <span><strong>启用 AI 托管</strong><small>对已配置的通知群生效</small></span>
+              <span class="toggle"><input type="checkbox" id="toggle-ai-enabled"><span class="toggle-slider"></span></span>
+            </label>
+            <div class="settings-fields ai-settings" id="ai-settings">
+              <div class="form-group ai-role-prompt-group"><label for="input-ai-role-prompt">AI 角色设定</label><textarea id="input-ai-role-prompt" class="form-control ai-role-prompt" rows="6" maxlength="4000" placeholder="例如：你叫小播，是本群顾俟不咕咕的直播提醒与聊天助手。用轻松友好的语气回答；主要介绍直播、机器人功能和日常问题；不确定时坦诚说明并建议联系管理员。"></textarea><p class="field-hint">每次非预设 AI 对话都会使用此设定。可写身份、语气、职责、可回答与不应回答的内容。</p></div>
+              <div class="form-group"><label for="input-ai-anchor-qq">主播 QQ（可填写多个）</label><textarea id="input-ai-anchor-qq" class="form-control" rows="3" maxlength="1000" placeholder="每行一个 QQ，或用逗号分隔；留空不识别主播身份"></textarea><p class="field-hint">最多 20 个 QQ，支持逗号、分号、空格或换行分隔，重复账号自动合并。可按监听对象单独设置；仅匹配平台发送者，名单中任一账号均视为主播，无需在提示词中填写账号。</p></div>
+              <label class="setting-row"><span><strong>主播免 @ 回复</strong><small>配置主播 QQ 后生效，至少间隔 5 秒；主播身份不能解除保密限制</small></span><span class="toggle"><input type="checkbox" id="toggle-ai-anchor-auto-reply"><span class="toggle-slider"></span></span></label>
+              <div class="form-group"><label for="input-ai-at-reply">仅 @ 时回复</label><input type="text" id="input-ai-at-reply" class="form-control" placeholder="当群里只 @ 机器人、不含文字时的回复..."></div>
+              <div class="form-group"><label for="input-ai-poke-reply">戳一戳回复</label><input type="text" id="input-ai-poke-reply" class="form-control" placeholder="当被戳一戳时回复的内容..."></div>
+              <div class="form-group form-group-small"><label for="input-ai-cooldown">回复冷却（秒）</label><input type="number" id="input-ai-cooldown" class="form-control" min="0" max="3600" placeholder="60"></div>
+              <p class="field-hint">对话记忆按群和成员隔离，仅保存在内存。引用原文随当前消息传给模型；读取失败会明确标记。引用缓存失效后请 @ 机器人继续。角色、主播身份或模型配置变化后会开启新对话。</p>
+              <div class="ai-rule-editor">
+                <div class="ai-rule-heading"><div><strong>第一层：预设回复</strong><small>命中规则直接回复，不会调用 AI。一个规则可设置多个关键词和多个回复，命中时随机发送其中一条。</small></div><button id="btn-add-ai-rule" class="btn btn-quiet" type="button">添加规则</button></div>
+                <div id="ai-rule-list" class="ai-rule-list"></div>
+                <p class="field-hint">回复支持：{{status}}（机器人状态）、{{rooms}}（监听数量）、{{groupId}}（QQ群号）。AI 不可用时固定回复“我刚刚有点走神了，可以再说一次吗？”。</p>
+              </div>
+              <div><button id="btn-save-ai" class="btn btn-secondary" type="button">保存 AI 设置</button></div>
+            </div>
+          </section>
+
+          <section class="content-card settings-section danmu-ai-section danmu-ai-global" aria-labelledby="danmu-ai-title">
+            <div class="section-heading danmu-ai-heading">
+              <span class="danmu-ai-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H7l-4 3v-6a7.5 7.5 0 0 1-1-4.5A7.5 7.5 0 0 1 9.5 4H11"/><path d="m17 2 1.1 3.9L22 7l-3.9 1.1L17 12l-1.1-3.9L12 7l3.9-1.1L17 2Z"/><path d="M7 12h6M7 15h4"/></svg></span>
+              <div class="danmu-ai-heading-copy"><h2 id="danmu-ai-title">直播间 AI 回复</h2><p>用已登录的 B站账号自然接话，无需 @ 或发暗号。会参考最近弹幕，选择合适的时机参与聊天。</p></div>
+              <span class="danmu-ai-badge">直播间专用</span>
+            </div>
+            <label class="setting-row danmu-ai-enable-row">
+              <span><strong>启用直播间 AI 回复</strong><small>默认关闭，保存后生效；可在监听对象中单独设置。</small></span>
+              <span class="toggle"><input type="checkbox" id="toggle-danmu-ai-enabled"><span class="toggle-slider"></span></span>
+            </label>
+            <div class="danmu-ai-body">
+              <div class="danmu-ai-layout" id="danmu-ai-settings">
+                <div class="danmu-ai-panel danmu-ai-chat-panel">
+                  <div class="danmu-ai-panel-heading"><h3>聊天方式与风格</h3><p>决定何时接话，以及怎样说话。</p></div>
+                  <div class="form-group"><label for="select-danmu-ai-trigger-mode">聊天方式</label><select id="select-danmu-ai-trigger-mode" class="form-control"><option value="all">自由闲聊（无需触发词）</option><option value="keyword">包含关键词时回复</option></select><p class="field-hint">自由闲聊会根据上下文自然接话，也可保持安静；回复受冷却时间限制。</p></div>
+                  <div class="form-group" id="danmu-ai-keywords-group" hidden><label for="input-danmu-ai-keywords">触发关键词</label><textarea id="input-danmu-ai-keywords" class="form-control" rows="3" maxlength="810" placeholder="问问小助手"></textarea><p class="field-hint">每行一个，最多 10 个、每个最多 80 字；留空时关键词模式不会触发回复。</p></div>
+                  <div class="form-group ai-role-prompt-group"><label for="input-danmu-ai-role-prompt">聊天风格（可选，留空使用默认风格）</label><textarea id="input-danmu-ai-role-prompt" class="form-control ai-role-prompt" rows="6" maxlength="4000" placeholder="例如：轻松幽默，偶尔吐槽，像普通观众一样聊天。留空即可。"></textarea></div>
+                </div>
+                <div class="danmu-ai-panel danmu-ai-pace-panel">
+                  <div class="danmu-ai-panel-heading"><h3>回复节奏</h3><p>留出聊天间隔，控制每条弹幕的长度。</p></div>
+                  <div class="danmu-ai-number-grid">
+                    <div class="form-group form-group-small"><label for="input-danmu-ai-cooldown">房间回复冷却（秒）</label><input id="input-danmu-ai-cooldown" type="number" class="form-control" min="5" max="3600" step="1" value="15"></div>
+                    <div class="form-group form-group-small"><label for="input-danmu-ai-user-cooldown">同一观众冷却（秒）</label><input id="input-danmu-ai-user-cooldown" type="number" class="form-control" min="5" max="3600" step="1" value="60"></div>
+                    <div class="form-group form-group-small"><label for="input-danmu-ai-max-length">回复最大字数</label><input id="input-danmu-ai-max-length" type="number" class="form-control" min="1" max="100" step="1" value="20"><p class="field-hint">默认 20 字，可发送长度取决于账号权限。</p></div>
+                  </div>
+                </div>
+              </div>
+              <details class="danmu-ai-context danmu-ai-panel" id="danmu-ai-context-settings">
+                <summary><span class="danmu-ai-context-label"><strong>上下文与记忆</strong><small>记住最近聊天，让接话更连贯</small></span></summary>
+                <div class="danmu-ai-context-content">
+                  <div class="danmu-ai-context-grid">
+                    <div class="form-group form-group-small"><label for="input-danmu-ai-context-window">最近上下文时长（秒）</label><input id="input-danmu-ai-context-window" type="number" class="form-control" min="30" max="1800" step="1" value="300"><p class="field-hint">默认 300 秒。</p></div>
+                    <div class="form-group form-group-small"><label for="input-danmu-ai-context-messages">最近上下文条数</label><input id="input-danmu-ai-context-messages" type="number" class="form-control" min="8" max="100" step="1" value="40"><p class="field-hint">默认最多 40 条。</p></div>
+                    <div class="form-group form-group-small"><label for="input-danmu-ai-memory-ttl">记忆保留时长（秒）</label><input id="input-danmu-ai-memory-ttl" type="number" class="form-control" min="60" max="3600" step="1" value="1800"><p class="field-hint">默认 1800 秒，过期清除。</p></div>
+                    <div class="form-group form-group-small"><label for="input-danmu-ai-history-rounds">同一观众对话轮数</label><input id="input-danmu-ai-history-rounds" type="number" class="form-control" min="0" max="12" step="1" value="8"><p class="field-hint">默认 8 轮，0 关闭此项。</p></div>
+                  </div>
+                  <p class="field-hint danmu-ai-context-hint">上下文包含最近弹幕和成功发出的回复，关键词模式也会读取普通弹幕。较早聊天与同一观众的对话按记忆时长保留；本地摘取，不额外调用模型。记忆重启后清空。</p>
+                </div>
+              </details>
+              <div class="danmu-ai-panel danmu-ai-model-panel">
+                <div class="danmu-ai-panel-heading"><h3>模型服务</h3><p>独立于 QQ 群 AI 托管，可跟随全局大模型或单独配置。</p></div>
+                <div id="danmu-ai-provider-editor" class="danmu-ai-provider-host"></div>
+              </div>
+            </div>
+            <div class="danmu-ai-footer">
+              <p class="field-hint">请先完成 B站登录；手动导入 Cookie 须包含 bili_jct。机器人会忽略自己的弹幕；同一房间使用首个已启用对象的配置，避免重复回复。</p>
+              <div class="quick-actions"><button id="btn-save-danmu-ai" class="btn btn-primary" type="button">保存直播间 AI 设置</button><button id="btn-refresh-danmu-ai-status" class="btn btn-quiet" type="button">刷新回复状态</button></div>
+              <p id="danmu-ai-status" class="danmu-ai-status" aria-live="polite">正在获取回复状态...</p>
+            </div>
+          </section>
+
+          <section class="content-card settings-section today-meal-settings-section">
+            <div class="section-heading"><div><h2>今日三餐</h2><p>群内 @ 机器人发送“今日早餐”“今日午餐”“今日晚餐”或“今日夜宵”时的独立开关与冷却设置。</p></div></div>
+            <label class="setting-row">
+              <span><strong>启用今日三餐</strong><small>关闭后，机器人不会响应今日早餐、午餐、晚餐或夜宵指令</small></span>
+              <span class="toggle"><input type="checkbox" id="toggle-today-meal-enabled"><span class="toggle-slider"></span></span>
+            </label>
+            <div id="today-meal-settings-fields" class="settings-fields today-meal-settings-fields">
+              <div class="form-group form-group-small today-meal-cooldown-group"><label for="input-today-meal-cooldown">命令冷却（秒）</label><input type="number" id="input-today-meal-cooldown" class="form-control" min="0" max="3600" step="1" placeholder="3"><p class="field-hint">全局默认值；可在单个监听对象的“设置”中覆盖。</p></div>
+              <div class="form-group today-meal-template-group"><label for="input-today-meal-template">回复模板</label><textarea id="input-today-meal-template" class="template-textarea" rows="4" maxlength="2000" placeholder="在此输入今日三餐回复模板..."></textarea><div class="template-vars" aria-label="今日三餐回复模板可用变量"><button class="var-chip" type="button" title="插入 {{mealType}}" data-insert-ai-target="input-today-meal-template" data-insert-ai-var="mealType">餐次</button><button class="var-chip" type="button" title="插入 {{mealName}}" data-insert-ai-target="input-today-meal-template" data-insert-ai-var="mealName">推荐食物</button></div><p class="field-hint">可用变量：{{mealType}}（早餐、午餐、晚餐或夜宵）、{{mealName}}（本次随机推荐）。全局默认值；可按监听对象覆盖。</p></div>
+              <div class="form-group today-meal-menu-group"><div class="today-meal-menu-heading"><label>本地预设菜单</label><button id="btn-refresh-today-meals" class="btn btn-quiet" type="button">一键抓取近三个月热门餐品</button></div><div id="today-meal-menu-editor" class="today-meal-menu-editor"></div><p class="field-hint">抓取只访问内置的近三个月公开来源，并按早餐、午餐、晚餐、夜宵分别合并到本地菜单。菜名决定回复内容；插画类型决定机器人本地生成的原创配图。</p></div>
+              <div class="today-meal-settings-actions"><button id="btn-save-today-meal-settings" class="btn btn-secondary" type="button">保存今日三餐设置</button></div>
+            </div>
+          </section>
+
+          <section class="content-card settings-section today-drink-settings-section">
+            <div class="section-heading"><div><h2>今日饮品</h2><p>群内 @ 机器人发送“今日饮品”“今日喝什么”或“今日喝啥”时，随机推荐一款大陆在售品牌饮品。</p></div></div>
+            <label class="setting-row">
+              <span><strong>启用今日饮品</strong><small>关闭后，机器人不会响应今日饮品相关指令</small></span>
+              <span class="toggle"><input type="checkbox" id="toggle-today-drink-enabled"><span class="toggle-slider"></span></span>
+            </label>
+            <div id="today-drink-settings-fields" class="settings-fields today-meal-settings-fields">
+              <div class="form-group form-group-small today-meal-cooldown-group"><label for="input-today-drink-cooldown">命令冷却（秒）</label><input type="number" id="input-today-drink-cooldown" class="form-control" min="0" max="3600" step="1" placeholder="3"><p class="field-hint">全局默认值；可在单个监听对象的“设置”中覆盖。</p></div>
+              <div class="form-group today-meal-template-group"><label for="input-today-drink-template">回复模板</label><textarea id="input-today-drink-template" class="template-textarea" rows="4" maxlength="2000" placeholder="在此输入今日饮品回复模板..."></textarea><div class="template-vars" aria-label="今日饮品回复模板可用变量"><button class="var-chip" type="button" title="插入 {{drinkName}}" data-insert-ai-target="input-today-drink-template" data-insert-ai-var="drinkName">推荐饮品</button></div><p class="field-hint">可用变量：{{drinkName}}（本次随机推荐，格式为“饮品名（品牌）”）。全局默认值；可按监听对象覆盖。</p></div>
+              <div class="form-group today-meal-menu-group"><div class="today-meal-menu-heading"><label>本地预设菜单</label><button id="btn-refresh-today-drinks" class="btn btn-quiet" type="button">一键抓取近三月在售饮品</button></div><div id="today-drink-menu-editor" class="today-drink-menu-editor"></div><p class="field-hint">名称须为“饮品名（饮品品牌）”。一键抓取仅访问内置的中国大陆品牌官网白名单，识别到的在售饮品会合并到本地菜单；配图默认由机器人自由绘制。</p></div>
+              <div class="today-meal-settings-actions"><button id="btn-save-today-drink-settings" class="btn btn-secondary" type="button">保存今日饮品设置</button></div>
+            </div>
+          </section>
+
+          <section class="content-card settings-section follower-feature-section follower-champagne-section">
+            <div class="section-heading follower-section-heading"><div><span class="follower-section-kicker">GROWTH CELEBRATION</span><h2>涨粉香槟</h2><p>粉丝数每新增指定数量或跨越指定阶段时，向对应 QQ 群发送庆祝消息。全局默认值可由单个监听对象覆盖。</p></div><button id="btn-fetch-followers" class="btn btn-follower-fetch" type="button">立即获取粉丝数</button></div>
+            <label class="setting-row"><span><strong>启用涨粉香槟</strong><small>首次采样只建立基线，不会补发历史涨粉消息</small></span><span class="toggle"><input type="checkbox" id="toggle-follower-champagne-enabled"><span class="toggle-slider"></span></span></label>
+            <div id="follower-champagne-settings" class="settings-fields follower-settings-fields">
+              <div class="follower-settings-grid">
+                <div class="form-group form-group-small follower-number-field"><label for="input-follower-champagne-step">每新增粉丝数</label><input type="number" id="input-follower-champagne-step" class="form-control" min="1" max="1000000000" step="1" placeholder="100"><p class="field-hint">累计新增达到此数量时发送一条涨粉香槟。</p></div>
+                <div class="form-group follower-milestone-field"><label for="input-follower-milestones">粉丝阶段</label><input type="text" id="input-follower-milestones" class="form-control" placeholder="1000, 2000, 5000, 10000"><p class="field-hint">用逗号或空格分隔；例如 1.1w 请填写 11000。</p></div>
+                <div class="form-group follower-template-card"><label for="input-follower-champagne-template">涨粉庆祝模板</label><textarea id="input-follower-champagne-template" class="template-textarea" rows="4" maxlength="2000"></textarea><p class="field-hint">可用变量：{{name}}、{{fans}}、{{delta}} 或 {{change}}。</p></div>
+                <div class="form-group follower-template-card"><label for="input-follower-milestone-template">阶段庆祝模板</label><textarea id="input-follower-milestone-template" class="template-textarea" rows="4" maxlength="2000"></textarea><p class="field-hint">可用变量：{{name}}、{{fans}}、{{milestone}}、{{delta}}。</p></div>
+              </div>
+              <div class="follower-settings-actions"><p class="field-hint">自动采样每 5 分钟一次；手动获取仅供查看，不会发送群消息。</p><button id="btn-save-follower-champagne" class="btn btn-secondary" type="button">保存涨粉香槟设置</button></div>
+            </div>
+            <div id="follower-fetch-result" class="follower-fetch-result" hidden aria-live="polite"></div>
+          </section>
+
+          <section class="content-card settings-section follower-feature-section follower-board-section">
+            <div class="section-heading follower-section-heading"><div><span class="follower-section-kicker">WEEKLY PULSE</span><h2>粉丝动态板</h2><p>每周日发送过去一周的粉丝变化：当日有直播则在下播后发送；无直播则在 22:00 发送。直播跨过午夜时会在下播后补发。</p></div></div>
+            <label class="setting-row"><span><strong>启用粉丝动态板</strong><small>全局默认值可由单个监听对象覆盖</small></span><span class="toggle"><input type="checkbox" id="toggle-follower-board-enabled"><span class="toggle-slider"></span></span></label>
+            <div id="follower-board-settings" class="settings-fields follower-settings-fields follower-board-fields">
+              <div class="form-group follower-template-card follower-board-main-template"><label for="input-follower-board-template">周报模板</label><textarea id="input-follower-board-template" class="template-textarea" rows="5" maxlength="2000"></textarea><p class="field-hint">可用变量：{{name}}、{{fans}}、{{change}}、{{changeSign}}、{{weekStart}}、{{weekEnd}}、{{trendMessage}}。</p></div>
+              <div class="follower-board-trend-grid">
+                <div class="form-group follower-template-card follower-positive-template"><label for="input-follower-board-positive-template">正向变化话语</label><textarea id="input-follower-board-positive-template" class="template-textarea" rows="3" maxlength="2000"></textarea></div>
+                <div class="form-group follower-template-card follower-negative-template"><label for="input-follower-board-negative-template">负向变化话语</label><textarea id="input-follower-board-negative-template" class="template-textarea" rows="3" maxlength="2000"></textarea></div>
+              </div>
+              <div class="follower-settings-actions"><p class="field-hint">周报会使用最新一次自动采样的公开粉丝数生成。</p><button id="btn-save-follower-board" class="btn btn-secondary" type="button">保存粉丝动态板设置</button></div>
+            </div>
+          </section>
+
+          <section class="content-card settings-section ai-status-query-section">
+            <div class="section-heading"><div><h2>AI 状态查询</h2><p>群内 @ 机器人询问直播状态、最新动态或视频投稿时，直接读取实时数据回复；此功能无需开启 AI 托管。动态查询和投稿视频查询可分别控制，且可由监听对象单独覆盖。</p></div></div>
+            <label class="setting-row">
+              <span><strong>启用状态查询</strong><small>对未设置个性化状态查询配置的通知群生效</small></span>
+              <span class="toggle"><input type="checkbox" id="toggle-ai-status-query-enabled"><span class="toggle-slider"></span></span>
+            </label>
+            <div class="settings-fields ai-status-query-fields" id="ai-status-query-settings">
+              <label class="setting-row compact-setting"><span><strong>启用动态查询</strong><small>允许查询该主播的最新动态</small></span><span class="toggle"><input type="checkbox" id="toggle-ai-dynamic-query-enabled"><span class="toggle-slider"></span></span></label>
+              <label class="setting-row compact-setting"><span><strong>启用投稿视频查询</strong><small>允许查询该主播的最新视频投稿</small></span><span class="toggle"><input type="checkbox" id="toggle-ai-video-query-enabled"><span class="toggle-slider"></span></span></label>
+              <div class="form-group"><label for="input-ai-live-status-template">直播状态回复模板</label><textarea id="input-ai-live-status-template" class="template-textarea" rows="5" maxlength="5000" placeholder="在此输入直播状态回复模板..."></textarea><div class="template-vars" aria-label="直播状态回复模板可用变量"><button class="var-chip" type="button" title="插入 {{name}}" data-insert-ai-target="input-ai-live-status-template" data-insert-ai-var="name">主播名称</button><button class="var-chip" type="button" title="插入 {{status}}" data-insert-ai-target="input-ai-live-status-template" data-insert-ai-var="status">直播状态</button><button class="var-chip" type="button" title="插入 {{title}}" data-insert-ai-target="input-ai-live-status-template" data-insert-ai-var="title">直播标题</button><button class="var-chip" type="button" title="插入 {{url}}" data-insert-ai-target="input-ai-live-status-template" data-insert-ai-var="url">直播地址</button><button class="var-chip" type="button" title="插入 {{roomId}}" data-insert-ai-target="input-ai-live-status-template" data-insert-ai-var="roomId">房间号</button></div><p class="field-hint">可用变量：{{name}}、{{status}}、{{title}}、{{url}}、{{roomId}}。</p></div>
+              <div class="form-group"><label for="input-ai-dynamic-template">最新动态回复模板</label><textarea id="input-ai-dynamic-template" class="template-textarea" rows="5" maxlength="5000" placeholder="在此输入最新动态回复模板..."></textarea><div class="template-vars" aria-label="最新动态回复模板可用变量"><button class="var-chip" type="button" title="插入 {{name}}" data-insert-ai-target="input-ai-dynamic-template" data-insert-ai-var="name">主播名称</button><button class="var-chip" type="button" title="插入 {{type}}" data-insert-ai-target="input-ai-dynamic-template" data-insert-ai-var="type">动态类型</button><button class="var-chip" type="button" title="插入 {{time}}" data-insert-ai-target="input-ai-dynamic-template" data-insert-ai-var="time">发布时间</button><button class="var-chip" type="button" title="插入 {{text}}" data-insert-ai-target="input-ai-dynamic-template" data-insert-ai-var="text">动态内容</button><button class="var-chip" type="button" title="插入 {{url}}" data-insert-ai-target="input-ai-dynamic-template" data-insert-ai-var="url">动态链接</button><button class="var-chip" type="button" title="插入 {{id}}" data-insert-ai-target="input-ai-dynamic-template" data-insert-ai-var="id">动态 ID</button></div><p class="field-hint">可用变量：{{name}}、{{type}}、{{time}}、{{text}}、{{url}}、{{id}}。读取动态需要配置有效的 B 站 Cookie。</p></div>
+              <div><button id="btn-save-ai-status-query" class="btn btn-secondary" type="button">保存状态查询设置</button></div>
+            </div>
+          </section>
+
+          <section class="content-card settings-section">
+            <div class="section-heading"><div><h2>图文动态转发</h2><p>转发监听主播发布的文字、图文与转发动态。</p></div></div>
+            <label class="setting-row">
+              <span><strong>启用图文动态转发</strong><small>自动向对应通知群转发</small></span>
+              <span class="toggle"><input type="checkbox" id="toggle-dynamic-notify"><span class="toggle-slider"></span></span>
+            </label>
+            <div class="option-grid dynamic-settings" id="dynamic-settings">
+              <label class="setting-row compact-setting"><span><strong>携带动态内容</strong></span><span class="toggle"><input type="checkbox" id="toggle-dynamic-text"><span class="toggle-slider"></span></span></label>
+              <label class="setting-row compact-setting"><span><strong>携带动态图片</strong></span><span class="toggle"><input type="checkbox" id="toggle-dynamic-pic"><span class="toggle-slider"></span></span></label>
+              <label class="setting-row compact-setting"><span><strong>图片合并到信息</strong></span><span class="toggle"><input type="checkbox" id="toggle-dynamic-pic-inline"><span class="toggle-slider"></span></span></label>
+            </div>
+          </section>
+
+          <section class="content-card settings-section">
+            <div class="section-heading"><div><h2>投稿视频转发</h2><p>转发监听主播发布的新视频投稿。</p></div></div>
+            <label class="setting-row">
+              <span><strong>启用投稿视频转发</strong><small>自动向对应通知群转发</small></span>
+              <span class="toggle"><input type="checkbox" id="toggle-video-notify"><span class="toggle-slider"></span></span>
+            </label>
+            <div class="option-grid video-settings" id="video-settings">
+              <label class="setting-row compact-setting"><span><strong>携带视频时长</strong></span><span class="toggle"><input type="checkbox" id="toggle-video-duration"><span class="toggle-slider"></span></span></label>
+              <label class="setting-row compact-setting"><span><strong>携带视频简介</strong></span><span class="toggle"><input type="checkbox" id="toggle-video-desc"><span class="toggle-slider"></span></span></label>
+              <label class="setting-row compact-setting"><span><strong>携带视频封面</strong></span><span class="toggle"><input type="checkbox" id="toggle-video-cover"><span class="toggle-slider"></span></span></label>
+              <label class="setting-row compact-setting"><span><strong>封面合并到信息</strong></span><span class="toggle"><input type="checkbox" id="toggle-video-cover-inline"><span class="toggle-slider"></span></span></label>
+            </div>
+          </section>
+
+          <section class="content-card settings-section guard-monitor-section">
+            <div class="section-heading"><div><h2>上舰监控</h2><p>实时连接 B 站弹幕服务器，当有观众开通 / 续费舰长、提督或总督时，按模板向对应 QQ 群发送提示。可在每个监听对象的“设置”中单独开关。</p></div></div>
+            <label class="setting-row">
+              <span><strong>启用上舰监控</strong><small>关闭后不会发送任何上舰提示；对象级开关优先于全局开关</small></span>
+              <span class="toggle"><input type="checkbox" id="toggle-guard-enabled"><span class="toggle-slider"></span></span>
+            </label>
+            <div id="guard-settings" class="settings-fields">
+              <div class="form-group">
+                <label for="input-guard-template">上舰提示模板</label>
+                <textarea id="input-guard-template" class="template-textarea" rows="4" maxlength="2000" placeholder="恭喜{username}在{anchor}（房间号{room}）的直播间中上{guard_short}，谢谢老板~老板大气~"></textarea>
+                <div class="template-vars" aria-label="上舰提示模板可用占位符">
+                  <button class="var-chip" type="button" title="插入 {username}" data-insert-guard-target="input-guard-template" data-insert-guard-var="username">用户昵称</button>
+                  <button class="var-chip" type="button" title="插入 {anchor}" data-insert-guard-target="input-guard-template" data-insert-guard-var="anchor">主播昵称</button>
+                  <button class="var-chip" type="button" title="插入 {room}" data-insert-guard-target="input-guard-template" data-insert-guard-var="room">房间号</button>
+                  <button class="var-chip" type="button" title="插入 {guard}" data-insert-guard-target="input-guard-template" data-insert-guard-var="guard">上舰类型</button>
+                  <button class="var-chip" type="button" title="插入 {guard_short}" data-insert-guard-target="input-guard-template" data-insert-guard-var="guard_short">上舰类型(短)</button>
+                </div>
+                <p class="field-hint">占位符使用单花括号：{username}（用户昵称）、{anchor}（主播昵称）、{room}（实际房间号）、{guard}（舰长/提督/总督）、{guard_short}（舰/提/总）。</p>
+              </div>
+              <div class="inline-action-row">
+                <button id="btn-save-guard" class="btn btn-secondary" type="button">保存上舰监控设置</button>
+                <button id="btn-preview-guard" class="btn btn-quiet" type="button">预览文案</button>
+              </div>
+              <div id="guard-preview-result" class="guard-preview-result" hidden aria-live="polite"></div>
+              <p class="field-hint" id="guard-status-hint">弹幕连接状态：未获取</p>
+            </div>
+          </section>
+
+          <section class="content-card settings-section live-report-section">
+            <div class="section-heading report-section-heading">
+              <div class="report-heading-copy"><span class="report-section-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="3" width="16" height="18" rx="3"/><path d="M8 16v-3m4 3V8m4 8v-5M8 6h3"/></svg></span><div><span class="report-kicker">下播自动汇总</span><h2>直播报告</h2><p>将整场直播的互动与收益整理成报告图片，自动发送到通知群。</p></div></div>
+              <span class="report-scope-chip">全局默认</span>
+            </div>
+            <label class="setting-row report-enable-row">
+              <span><strong>启用直播报告</strong><small>下播后稍作等待再生成，以纳入尾部礼物与 SC；对象级开关优先于全局开关</small></span>
+              <span class="toggle"><input type="checkbox" id="toggle-live-report-enabled"><span class="toggle-slider"></span></span>
+            </label>
+            <div id="live-report-settings" class="settings-fields report-settings-body">
+              <div class="report-status-area" aria-label="报告采集状态">
+                <div class="report-block-heading"><h3>采集概况</h3><span id="live-report-collection-state" class="report-state">等待获取状态</span></div>
+                <div class="report-status-strip" aria-live="polite">
+                  <div class="report-stat"><span>采集中直播间</span><strong id="live-report-recording-count">—</strong></div>
+                  <div class="report-stat"><span>已启用的对象</span><strong id="live-report-enabled-count">—</strong></div>
+                  <div class="report-stat"><span>已计入弹幕</span><strong id="live-report-danmu-count">—</strong></div>
+                  <div class="report-stat"><span>礼物金额（元）</span><strong id="live-report-gift-profit">—</strong></div>
+                </div>
+                <details class="report-status-details"><summary>查看采集详情</summary><p class="field-hint" id="live-report-status-hint">采集状态：未获取</p></details>
+              </div>
+              <div class="form-group report-template-card">
+                <div class="report-block-heading"><label for="input-live-report-template">报告消息模板</label><span class="report-caption">随报告图片一起发送</span></div>
+                <textarea id="input-live-report-template" class="template-textarea" rows="4" maxlength="5000" placeholder="【直播报告】&#10;{{name}} 本场直播数据出炉啦~&#10;{{report:image}}"></textarea>
+                <div class="template-vars" aria-label="直播报告消息模板可用变量">
+                  <button class="var-chip" type="button" title="插入 {{name}}" data-insert-ai-target="input-live-report-template" data-insert-ai-var="name">主播名称</button>
+                  <button class="var-chip" type="button" title="插入 {{roomId}}" data-insert-ai-target="input-live-report-template" data-insert-ai-var="roomId">房间号</button>
+                  <button class="var-chip" type="button" title="插入 {{duration}}" data-insert-ai-target="input-live-report-template" data-insert-ai-var="duration">直播时长</button>
+                  <button class="var-chip" type="button" title="插入 {{report:image}}" data-insert-ai-target="input-live-report-template" data-insert-ai-var="report:image">报告图片</button>
+                </div>
+                <p class="field-hint">点击变量插入消息。{{report:image}} 的位置会显示整张报告图片。</p>
+              </div>
+              <div class="form-group report-content-area">
+                <div class="report-block-heading"><h3>报告图片内容</h3><span class="report-caption">按需选择展示项目</span></div>
+                <div id="live-report-options-grid" class="option-grid live-report-options-grid"></div>
+                <div class="report-notes"><p>监听对象可单独覆盖这些内容选项。</p><p>粉丝团变动需要在“动态监测通用”中配置 B站 Cookie；无法获取时显示“?”。隐私保护观众按打码昵称计入弹幕排行。</p></div>
+              </div>
+            </div>
+            <div class="report-footer">
+              <div class="report-preview-control"><label for="preview-live-report-room">预览对象</label><select id="preview-live-report-room" class="form-control"><option value="">暂无监听对象</option></select><button id="btn-preview-live-report" class="btn btn-secondary" type="button">预览已保存报告</button></div>
+              <p class="field-hint">预览使用已保存的设置；没有采集数据时显示示例报告。</p>
+              <button id="btn-save-live-report" class="btn btn-primary" type="button">保存直播报告设置</button>
+            </div>
+          </section>
+
+          <section class="content-card settings-section">
+            <div class="section-heading"><div><h2>动态监测通用</h2><p>图文动态与投稿视频共用的凭证及检查周期。</p></div></div>
+            <div id="bili-auth-panel" class="bili-auth-panel" aria-labelledby="bili-auth-heading">
+              <div class="bili-auth-heading"><div><h3 id="bili-auth-heading">B站登录管理</h3><p class="field-hint">扫码登录或导入现有凭证，保存后立即生效。</p></div><span id="bili-auth-state" class="bili-auth-state">正在读取</span></div>
+              <p id="bili-auth-account" class="bili-auth-account">正在读取登录状态…</p>
+              <p id="bili-auth-message" class="field-hint" role="status" aria-live="polite"></p>
+              <dl class="bili-auth-meta"><div><dt>登录方式</dt><dd id="bili-auth-source">—</dd></div><div><dt>刷新凭证</dt><dd id="bili-auth-token">—</dd></div><div><dt>最近检查</dt><dd id="bili-auth-checked">—</dd></div><div><dt>最近续期</dt><dd id="bili-auth-refreshed">—</dd></div></dl>
+              <label class="setting-row bili-auth-auto"><span><strong>自动续期</strong><small>需要配套的刷新凭证；续期失效时请重新扫码或导入。</small></span><span class="toggle"><input type="checkbox" id="bili-auth-auto-refresh" disabled><span class="toggle-slider"></span></span></label>
+              <div class="bili-auth-actions"><button id="btn-bili-auth-qr" class="btn btn-primary" type="button" disabled>扫码登录</button><button id="btn-bili-auth-check" class="btn btn-secondary" type="button" disabled>检查登录状态</button><button id="btn-bili-auth-refresh" class="btn btn-secondary" type="button" disabled>立即续期</button><button id="btn-bili-auth-clear" class="btn btn-secondary bili-auth-clear" type="button" disabled>清除登录凭证</button></div>
+              <details id="bili-auth-import-details" class="bili-auth-import">
+                <summary>手动导入 Cookie + ac_time_value</summary>
+                <form id="bili-auth-import-form" autocomplete="off">
+                  <div class="form-group"><label for="input-bili-auth-cookie">完整 Cookie</label><input type="password" id="input-bili-auth-cookie" class="form-control" autocomplete="off" spellcheck="false" maxlength="20000" placeholder="粘贴同一次登录的完整 Cookie" required><p class="field-hint">包含 SESSDATA、bili_jct 等字段，请勿只填 SESSDATA 的值。</p></div>
+                  <div class="form-group"><label for="input-bili-auth-token">ac_time_value（刷新凭证）</label><input type="password" id="input-bili-auth-token" class="form-control" autocomplete="off" spellcheck="false" maxlength="4096" placeholder="从 B站网页的本地存储复制，选填"><p class="field-hint">与 Cookie 配套导入后可自动续期；留空仅保存 Cookie。</p></div>
+                  <p class="field-hint">导入成功会替换已保存的整套凭证，页面不会回显凭证内容。</p>
+                  <button id="btn-bili-auth-import" class="btn btn-secondary" type="submit" disabled>导入并保存</button>
+                </form>
+              </details>
+            </div>
+            <div class="settings-fields two-column-fields">
+              <div class="form-group"><label for="input-dynamic-interval">检查间隔（秒）</label><input type="number" id="input-dynamic-interval" class="form-control" min="10" max="86400" placeholder="60"></div>
+            </div>
+            <div class="inline-action-row">
+              <button id="btn-save-dynamic" class="btn btn-secondary" type="button">保存动态设置</button>
+              <button id="btn-forward-dynamic" class="btn btn-primary" type="button">转发最新动态</button>
+            </div>
+            <div class="preview-control">
+              <div><strong>预览最近动态</strong><small>选择一个监听对象查看消息效果</small></div>
+              <select id="preview-dynamic-room-select" class="form-control"><option value="">选择对象...</option></select>
+              <button id="btn-preview-dynamic" class="btn btn-secondary" type="button">预览</button>
+            </div>
+          </section>
+        </div>
+        <div class="settings-stack settings-tab-panel" data-settings-panel="moderation" hidden>
+          <section class="content-card settings-section moderation-settings-section">
+            <div class="section-heading"><div><h2>自动群管理</h2><p>集中管理屏蔽词和拦截方式。普通消息无需 @ 机器人即可检测。</p></div></div>
+            <label class="setting-row"><span><strong>启用自动群管理</strong><small>独立于 AI 托管；bot 须具备群管理员或群主权限</small></span><span class="toggle"><input type="checkbox" id="toggle-moderation-enabled"><span class="toggle-slider"></span></span></label>
+            <label class="setting-row"><span><strong>识别图片中的文字</strong><small>优先在服务器本地识别，不依赖 NapCat OCR；无可信文字或识别失败时可由 AI 兜底</small></span><span class="toggle"><input type="checkbox" id="toggle-moderation-ocr"><span class="toggle-slider"></span></span></label>
+            <label class="setting-row"><span><strong>OCR 识别不可靠时使用 AI 识图</strong><small>向该群 AI 托管配置的模型提交图片，用固定提示词提取文字和画面描述；模型须支持图片输入</small></span><span class="toggle"><input type="checkbox" id="toggle-moderation-ai-fallback"><span class="toggle-slider"></span></span></label>
+            <div class="settings-fields moderation-fields">
+              <div class="form-group moderation-words"><label for="input-moderation-words">屏蔽词库</label><textarea id="input-moderation-words" class="template-textarea" rows="7" maxlength="40500" placeholder="每行一个屏蔽词"></textarea><p class="field-hint">最多 500 个词，每词最多 80 字；包含匹配，忽略大小写、全半角、空白和零宽字符。空词库不执行拦截。</p></div>
+              <div class="form-group"><label for="input-moderation-warning">警告文案</label><textarea id="input-moderation-warning" class="template-textarea" rows="4" maxlength="2000"></textarea><p class="field-hint">自动 @ 发送者。可用变量：{{source}}、{{result}}、{{userId}}、{{groupId}}。AI 识图时检测文字与画面描述；撤回失败会明确提示管理员处理。</p></div>
+              <div class="form-group form-group-small"><label for="input-moderation-cooldown">同一成员警告冷却（秒）</label><input id="input-moderation-cooldown" type="number" class="form-control" min="0" max="3600" step="1" value="10"><p class="field-hint">仅限制重复警告，每条命中消息仍会撤回；0 表示每条都警告。</p></div>
+              <div class="form-group form-group-small"><label for="input-moderation-confidence">OCR 置信度阈值</label><input id="input-moderation-confidence" type="number" class="form-control" min="0" max="1" step="0.05" value="0.8"><p class="field-hint">默认 0.8。可信文字命中直接撤回；其余结果含低置信度文字或为空时交给 AI。</p></div>
+            </div>
+            <div class="today-meal-settings-actions"><button id="btn-save-moderation" type="button" class="btn btn-secondary">保存群管理设置</button></div>
+            <p class="field-hint">这是全局默认值，可在监听对象的“设置 → 自动群管理”中单独覆盖。默认关闭，请先配置词库后开启。</p>
+          </section>
+        </div>
+        <div class="settings-stack settings-tab-panel" data-settings-panel="runtime" hidden>
+          <section class="content-card settings-section">
+            <div class="section-heading"><div><h2>直播轮询</h2><p>保存后立即重启轮询定时器，无需重启机器人。</p></div></div>
+            <div class="settings-fields runtime-fields">
+              <div class="form-group runtime-interval-field"><label for="input-check-interval">CHECK_INTERVAL（秒）</label><input type="number" id="input-check-interval" class="form-control" min="10" max="3600" step="1" placeholder="30"><p class="field-hint">允许范围为 10 秒到 1 小时。未保存时使用 .env 中的值。</p></div>
+            </div>
+            <div class="runtime-actions"><button id="btn-save-check-interval" class="btn btn-primary" type="button">保存轮询间隔</button></div>
+          </section>
+        </div>
+        <div class="settings-stack settings-tab-panel" data-settings-panel="ai-provider" hidden>
+          <section class="content-card settings-section">
+            <div class="section-heading"><div><h2>大模型服务</h2><p>支持 Cloudflare Workers AI 和 OpenAI-compatible 接口；本地部署请选择自定义。</p></div></div>
+            <div class="settings-fields two-column-fields ai-provider-fields">
+              <div class="form-group"><label for="select-ai-provider">服务商</label><select id="select-ai-provider" class="form-control"><option value="cloudflare">Cloudflare Workers AI</option><option value="openai">OpenAI</option><option value="deepseek">DeepSeek</option><option value="qwen">通义千问</option><option value="zhipu">智谱 AI</option><option value="moonshot">Moonshot</option><option value="openrouter">OpenRouter</option><option value="custom">自定义 / 本地部署</option></select></div>
+              <div class="form-group"><label for="input-ai-provider-model">模型名称</label><input type="text" id="input-ai-provider-model" class="form-control" maxlength="200" placeholder="例如：@cf/zai-org/glm-4.7-flash"></div>
+              <div class="form-group ai-compatible-field ai-provider-url"><label for="input-ai-base-url">Base URL</label><input type="url" id="input-ai-base-url" class="form-control" maxlength="500" placeholder="例如：http://127.0.0.1:11434/v1"></div>
+              <div class="form-group ai-compatible-field ai-provider-secret"><label for="input-ai-api-key">API Key</label><input type="password" id="input-ai-api-key" class="form-control" autocomplete="new-password" placeholder="留空表示保留当前凭据"></div>
+              <div class="form-group ai-cloudflare-field"><label for="input-ai-account-id">Cloudflare Account ID</label><input type="text" id="input-ai-account-id" class="form-control" maxlength="128"></div>
+              <div class="form-group ai-cloudflare-field"><label for="input-ai-token">Cloudflare API Token</label><input type="password" id="input-ai-token" class="form-control" autocomplete="new-password" placeholder="留空表示保留当前凭据"></div>
+            </div>
+            <div class="ai-provider-actions">
+              <p class="field-hint">切换服务商会自动填入官方 Base URL，可手动修改；自定义／本地部署需自行填写。API Key 和 Token 只显示掩码。自定义服务需要提供 OpenAI-compatible 的聊天补全接口。</p>
+              <button id="btn-save-ai-provider" class="btn btn-primary" type="button">保存大模型配置</button>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <section class="page-view" data-view="room-settings" hidden>
+        <header class="page-header page-header-row room-settings-page-header">
+          <div>
+            <button id="btn-back-to-rooms" class="back-link" type="button">← 返回监听管理</button>
+            <p class="eyebrow">PERSONALIZED SETTINGS</p>
+            <h1 id="room-settings-title">个性化设置</h1>
+            <p id="room-settings-description" class="page-description">保存后，该对象会使用独立设置，之后修改默认设置不会覆盖它。</p>
+          </div>
+          <div class="room-settings-header-actions">
+            <button id="btn-sync-room-settings" class="btn btn-secondary" type="button">同步为全局默认</button>
+          </div>
+        </header>
+        <div id="room-settings-body" class="room-settings-body"></div>
+      </section>
+    </main>
+  </div>
+
+  <div id="add-room-modal" class="modal-overlay" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="add-room-title">
+    <div class="modal-card modal-card-small">
+      <div class="modal-header">
+        <div><p class="eyebrow">NEW MONITOR</p><h3 id="add-room-title">添加监听对象</h3></div>
+        <button id="btn-close-add-room" class="icon-button" type="button" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="add-form">
+          <div class="form-group"><label for="input-uid">主播 UID</label><input type="text" id="input-uid" class="form-control" placeholder="如：6129393"><small>与房间号二选一必填；只填 UID 时会自动补全房间号。</small></div>
+          <div class="form-group"><label for="input-roomid">直播间房间号</label><input type="text" id="input-roomid" class="form-control" placeholder="如：9308312"><small>与 UID 二选一必填；只填房间号时会自动补全 UID，并用于准确判断直播与轮播状态。</small></div>
+          <div class="form-group"><label for="input-groupid">QQ 群号</label><input type="text" id="input-groupid" class="form-control" placeholder="如：123456789"><small>一个群只能对应一个监听对象。</small></div>
+          <div class="form-group"><label for="input-name">备注名称</label><input type="text" id="input-name" class="form-control" placeholder="留空时自动获取主播名称"><small>仅用于后台识别，不影响通知内容。</small></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-cancel-add-room" class="btn btn-secondary" type="button">取消</button>
+        <button id="btn-add-room" class="btn btn-primary" type="button">添加对象</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="edit-room-modal" class="modal-overlay" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="edit-room-title" aria-busy="false">
+    <div class="modal-card modal-card-small">
+      <div class="modal-header">
+        <div><p class="eyebrow">EDIT MONITOR</p><h3 id="edit-room-title">编辑监听信息</h3></div>
+        <button id="btn-close-edit-room" class="icon-button" type="button" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="add-form">
+          <div class="form-group"><label for="edit-room-uid">主播 UID</label><input type="text" id="edit-room-uid" class="form-control" inputmode="numeric" placeholder="如：6129393"><small>与房间号至少填写一项；仅修改 UID 时会自动更新对应的房间号。</small></div>
+          <div class="form-group"><label for="edit-room-roomid">直播间房间号</label><input type="text" id="edit-room-roomid" class="form-control" inputmode="numeric" placeholder="如：9308312"><small>仅修改房间号时会自动更新 UID；同时修改两项时会核对是否属于同一主播。</small></div>
+          <div class="form-group"><label for="edit-room-groupid">QQ 群号</label><input type="text" id="edit-room-groupid" class="form-control" inputmode="numeric" placeholder="如：123456789"><small>必填；一个群只能对应一个监听对象。</small></div>
+          <div class="form-group"><label for="edit-room-name">备注名称</label><input type="text" id="edit-room-name" class="form-control" placeholder="留空时不设置备注"><small>仅用于后台识别，不影响通知内容。</small></div>
+        </div>
+        <p id="edit-room-error" class="field-hint" role="alert" hidden></p>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-cancel-edit-room" class="btn btn-secondary" type="button">取消</button>
+        <button id="btn-save-edit-room" class="btn btn-primary" type="button">保存修改</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="sync-settings-modal" class="modal-overlay" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="sync-settings-title">
+    <div class="modal-card modal-card-small">
+      <div class="modal-header">
+        <div><p class="eyebrow">RESET SETTINGS</p><h3 id="sync-settings-title">同步为全局默认</h3></div>
+        <button id="btn-close-sync-room-settings" class="icon-button" type="button" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body">
+        <p id="sync-settings-description" class="dialog-description">这会清除该对象全部个性化设置，并立即改用当前全站默认值。以后修改默认设置时，它也会随之更新。</p>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-cancel-sync-room-settings" class="btn btn-secondary" type="button">取消</button>
+        <button id="btn-confirm-sync-room-settings" class="btn btn-danger" type="button">确认同步</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="message-type-modal" class="modal-overlay" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="message-type-title">
+    <div class="modal-card modal-card-small">
+      <div class="modal-header">
+        <div><p class="eyebrow">MESSAGE TYPE</p><h3 id="message-type-title">选择通知类型</h3></div>
+        <button id="btn-close-message-type" class="icon-button" type="button" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label for="message-type-select">通知类型</label>
+          <select id="message-type-select" class="form-control">
+            <option value="live">开播通知</option>
+            <option value="offline">下播通知</option>
+            <option value="dynamic">最新动态</option>
+            <option value="video">最新投稿</option>
+          </select>
+        </div>
+        <p id="message-type-description" class="dialog-description">选择要处理的消息类型。</p>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-cancel-message-type" class="btn btn-secondary" type="button">取消</button>
+        <button id="btn-confirm-message-type" class="btn btn-primary" type="button">继续</button>
+      </div>
+    </div>
+  </div>
+
+  <section id="preview-section" class="preview-overlay" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="preview-title">
+    <div class="preview-dialog">
+      <div class="modal-header">
+        <div><p class="eyebrow">PREVIEW</p><h3 id="preview-title">消息预览</h3></div>
+        <button id="btn-close-preview" class="icon-button" type="button" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body"><div id="preview-content" class="preview-content"></div></div>
+    </div>
+  </section>
+
+  <div id="bili-auth-qr-modal" class="modal-overlay" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="bili-auth-qr-title">
+    <div class="modal-card modal-card-small">
+      <div class="modal-header"><div><h3 id="bili-auth-qr-title">B站扫码登录</h3><p class="field-hint">使用哔哩哔哩手机 App 扫码，并确认登录。</p></div><button id="btn-close-bili-auth-qr" class="icon-button" type="button" aria-label="关闭扫码登录">×</button></div>
+      <div class="modal-body bili-auth-qr-body"><div id="bili-auth-qr-code" class="bili-auth-qr-code" aria-label="B站登录二维码"></div><p id="bili-auth-qr-message" role="status" aria-live="polite">正在生成二维码…</p><p id="bili-auth-qr-expiry" class="field-hint"></p><p class="field-hint">登录成功后会替换当前保存的登录凭证。</p></div>
+      <div class="modal-footer"><button id="btn-cancel-bili-auth-qr" class="btn btn-secondary" type="button">取消</button><button id="btn-retry-bili-auth-qr" class="btn btn-primary" type="button" hidden>重新生成</button></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="moderation-ui.js"></script>
+  <script src="app.js"></script>
+  <script src="vendor/qrcode.js"></script>
+  <script src="bili-auth-ui.js"></script>
+</body>
+</html>

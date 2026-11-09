@@ -1,0 +1,10 @@
+# Windows CPU prototype. Runtime never downloads models or sends audio anywhere.
+# PyAV 16 supports Python 3.10 and faster-whisper 1.2.1 (PyAV 19 requires 3.12).
+faster-whisper==1.2.1
+ctranslate2==4.8.3
+av==16.1.0
+onnxruntime==1.23.2
+psutil==7.2.2
+numpy==2.2.6
+huggingface-hub==0.36.0
+streamlink==8.6.2

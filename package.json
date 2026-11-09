@@ -1,0 +1,42 @@
+{
+  "name": "stream-robot",
+  "version": "1.1.0",
+  "description": "基于 NapCat 框架的哔哩哔哩直播间开播提醒机器人，带 WebUI 管理界面",
+  "main": "src/index.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "node src/index.js",
+    "test": "node test/core-runtime-regression.test.js && node test/notification-name.test.js && node test/room-avatar.test.js && node test/danmu-context.test.js && node test/danmu-ai-prompt.test.js && node test/danmu-ai-config.test.js && node test/danmu-send.test.js && node test/danmu-ai.test.js && node test/danmu-ai-ui.test.js && node test/ai-transport-deadline.test.js && node test/bili-auth.test.js && node test/bili-auth-routes.test.js && node test/today-meals.test.js && node test/today-meals-event.test.js && node test/today-drinks.test.js && node test/today-drinks-event.test.js && node test/room-edit.test.js && node test/logic-fixes.test.js && node test/integration-features.test.js && node test/live-report-regression.test.js && node test/live-report-collection.test.js && node test/live-report-session.test.js && node test/danmu-collection.test.js && node test/live-report-status-ui.test.js && node test/live-report-snapshot-chart.test.js && node test/blind-box-collection.test.js && node test/blind-box-chart.test.js && node test/dynamics-notifier-regression.test.js && node test/fix-regression.test.js && node test/ai-provider-defaults-ui.test.js && node test/ai-provider-room.test.js && node test/ai-conversation.test.js && node test/moderation.test.js && node test/ai-image-recognition.test.js && node test/image-input.test.js && node test/local-ocr.test.js && node test/update-control.test.js && node test/ai-context-persistence.test.js && node test/managed-start-gate.test.js",
+    "test:webui": "node test/webui-no-token.test.js && node test/webui-image-preview.test.js",
+    "ocr:check": "node scripts/check-ocr.js",
+    "asr:setup": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup-local-asr.ps1",
+    "asr:prepare": ".venv-asr\\Scripts\\python.exe asr/prepare.py",
+    "asr:sample": ".venv-asr\\Scripts\\python.exe asr/download-test-sample.py",
+    "asr:preview": ".venv-asr\\Scripts\\python.exe asr/preview.py",
+    "asr:benchmark": ".venv-asr\\Scripts\\python.exe asr/benchmark.py",
+    "asr:test": "python -m unittest discover -s test -p \"*asr*.py\"",
+    "test:release": "python test/release-packaging.test.py",
+    "release:source": "python scripts/build-source-release.py",
+    "test:updates": "node test/update-control.test.js && node test/ai-context-persistence.test.js && python test/release-packaging.test.py && python test/test_updates.py && node test/managed-start-gate.test.js"
+  },
+  "keywords": [
+    "napcat",
+    "bilibili",
+    "live",
+    "bot",
+    "qq",
+    "onebot"
+  ],
+  "author": "",
+  "license": "AGPL-3.0-only",
+  "dependencies": {
+    "@napi-rs/canvas": "^0.1.100",
+    "@node-rs/jieba": "^2.0.3",
+    "express": "5.2.1",
+    "ws": "^8.21.3"
+  },
+  "engines": {
+    "node": ">=22 <25"
+  }
+}

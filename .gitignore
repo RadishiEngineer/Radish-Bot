@@ -1,0 +1,53 @@
+# Dependencies and private environments
+node_modules/
+.npm-cache/
+.venv*/
+venv/
+.ocr-*/
+.ocr-pip-cache/
+NapCat.Shell/
+__pycache__/
+*.py[cod]
+ocr/models/*
+!ocr/models/manifest.json
+!ocr/models/det.onnx
+!ocr/models/cls.onnx
+!ocr/models/rec.onnx
+
+# Every real environment/configuration and runtime database
+.env*
+!.env.example
+data/
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.sql
+*.log
+*.pid
+*.key
+*.pem
+
+# Update control, payloads and backups contain private runtime snapshots
+update-backups/
+update-inbox/
+update-control/
+.update-control/
+.update-*/
+updates/
+releases/
+SOURCE_MANIFEST.json
+backups/
+*.bak
+*.tmp
+.robot-update-*
+
+# Local audits, screenshots and caches
+.webui-audit/
+docs/webui-verification/
+.cache/
+coverage/
+test-results/
+playwright-report/
