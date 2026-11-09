@@ -210,12 +210,14 @@ class ReleaseTests(unittest.TestCase):
             source.build_source(self.project, self.root / 'bad.zip')
 
     def test_symlink_or_junction_is_rejected(self):
-        linked = self.project / 'src' / 'linked'
+        # The walker sees the resolved root even when the input uses an alias.
+        project_path = self.project / 'src' / '..'
+        linked = self.project.resolve() / 'src' / 'linked'
         linked.mkdir()
         original = source.is_link
         with patch.object(source, 'is_link', side_effect=lambda path: path == linked or original(path)):
             with self.assertRaisesRegex(ValueError, 'symlink or junction'):
-                source.collect_files(self.project)
+                source.collect_files(project_path)
 
     def test_paths_cannot_escape_or_target_sensitive_files(self):
         for name in ('../src/index.js', '/src/index.js', 'src/../data/config.js', 'src\\data.js', 'src/a:b.js', 'src/.env', 'src/update-control/command.js', 'src/CON.js', 'src/nul/index.js', 'src/trailing./index.js'):
