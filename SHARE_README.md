@@ -11,6 +11,8 @@ Windows 使用 `python`。输出 ZIP、SHA-256 校验文件和逐文件 manifest
 
 源码包包含程序与界面、锁定依赖定义、说明和部署脚本、必要字体/图标、本地 OCR 固定模型，以及没有真实凭据的 `.env.example`。真实 `.env`、全部 `data/`（包括 AI 对话与直播报告）、`guild1.db` 及其他数据库和 sidecar、更新备份/inbox/control、依赖与虚拟环境、审计截图、日志和缓存均被排除；代码目录里误放的同类文件也会被排除。请对照 ZIP 内的 `SOURCE_MANIFEST.json` 审查发布内容。
 
+NapCat 需要单独安装，源码包不含其安装脚本或安装包。请按 [NapCat 官方文档](https://napneko.github.io/guide/napcat) 安装，并在启动 Bot 前登录 QQ。
+
 收到源码后：
 
 1. 安装 Node.js 22.x～24.x；管理器和可选 OCR 需要 Python 3.10～3.13。

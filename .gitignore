@@ -6,6 +6,7 @@ venv/
 .ocr-*/
 .ocr-pip-cache/
 NapCat.Shell/
+/install.sh
 __pycache__/
 *.py[cod]
 ocr/models/*

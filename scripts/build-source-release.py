@@ -9,7 +9,7 @@ import stat
 import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
-TOP_FILES = {".env.example", ".gitignore", ".dockerignore", ".htaccess", ".zcodeignore", "install.sh", "LICENSE", "package.json", "package-lock.json", "README.md", "SHARE_README.md"}
+TOP_FILES = {".env.example", ".gitignore", ".dockerignore", ".htaccess", ".zcodeignore", "LICENSE", "package.json", "package-lock.json", "README.md", "SHARE_README.md"}
 DIRECTORIES = {"src", "public", "docs", "test", "scripts", "ocr", "asr", "resources"}
 BLOCKED_PARTS = {".git", ".hg", ".svn", ".aws", ".agents", ".codex", ".ssh", "node_modules", "data", "db", "database", "databases", "backup", "backups", "update-backups", "update-inbox", "update-control", ".update-control", "updates", "cache", "caches", "audit", "audits", ".webui-audit", "webui-verification", "logs", "runtime", "tmp", "temp", "sessions", "reports", "screenshots", "uploads", "napcat.shell", "venv", ".venv", ".venv-ocr", "__pycache__", "coverage", "test-results", "playwright-report"}
 REVIEWED_CODE_FILES = {"test/webui-no-token.test.js", "test/live-report-snapshot-chart.test.js"}
@@ -62,7 +62,7 @@ def is_link(path):
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & 0x400)
 
 
-def collect_files(root, *, include_ci=False):
+def collect_files(root, *, include_ci=False, legacy_baseline=False):
     root = Path(root)
     if is_link(root):
         raise ValueError("Source root must not be a symlink or junction")
@@ -87,7 +87,8 @@ def collect_files(root, *, include_ci=False):
         for name in sorted(files):
             path = directory / name
             relative = path.relative_to(root)
-            if not included(relative):
+            # Read the retired installer only to record its deletion in updates.
+            if not included(relative) and not (legacy_baseline and relative.as_posix() == "install.sh"):
                 continue
             folded = relative.as_posix().casefold()
             if folded in portable_names:

@@ -49,6 +49,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_source_excludes_injected_secrets_and_runtime_files(self):
         injected = ['.env', '.env.production', 'guild1.db', 'guild1.db-shm', 'guild1.db-wal', 'archive.sqlite3', 'data/config.json', 'data/live-report-data.json', 'data/ai-context.json', 'node_modules/fake/index.js', '.git/config', 'update-backups/old/src/index.js', 'update-inbox/release/manifest.json', '.update-control/commands/request.json', '.update-manager.lock', '.cache/trace.js', '.webui-audit/page.png', 'src/data/state.js', 'src/backups/config.js', 'src/update-backups-20261014/old.js', 'public/cache-20261014/local.png', 'public/audit-20261014/page.png', 'src/cache/credentials.js', 'src/secret-token.js', 'src/keys.pem', 'src/config.local.json', 'src/private.json', 'public/uploads/local.png', 'docs/webui-verification/audit.md', 'docs/audit/report.md', 'test/database/dump.js', 'scripts/.env.js', 'ocr/models/private.onnx', 'resources/starbot/private.png', 'resources/unreviewed/asset.png']
+        injected.append('install.sh')
         for name in injected:
             write(self.project, name, 'SENSITIVE DO NOT SHIP')
         write(self.project, 'docs/guide.md', '# Guide\n')
@@ -164,6 +165,8 @@ class ReleaseTests(unittest.TestCase):
         write(baseline, 'src/removed.js', 'old code')
         write(baseline, '.env', 'old secret')
         write(self.project, 'src/new.js', 'new code')
+        write(baseline, 'install.sh', '# legacy NapCat installer')
+        write(self.project, 'install.sh', '# stray local installer')
         write(self.project, 'scripts/apply-incremental-update.py', '# standalone apply')
         write(self.project, 'scripts/update-manager.py', '# external manager')
         manifest = update.build_incremental(self.project, baseline, self.root / 'update.zip')
@@ -172,16 +175,18 @@ class ReleaseTests(unittest.TestCase):
         self.assertIs(manifest['rollbackCompatible'], True)
         self.assertIs(manifest['requirements']['ocrEnvironmentUnchanged'], True)
         entries = {entry['path']: entry for entry in manifest['files']}
+        self.assertEqual(entries['install.sh'], {'operation': 'delete', 'path': 'install.sh', 'size': 0, 'sha256': None, 'previousSha256': source.sha(b'# legacy NapCat installer')})
         self.assertEqual(entries['src/removed.js'], {'operation': 'delete', 'path': 'src/removed.js', 'size': 0, 'sha256': None, 'previousSha256': source.sha(b'old code')})
         self.assertEqual(entries['src/new.js']['operation'], 'write')
         self.assertIsNone(entries['src/new.js']['previousSha256'])
         self.assertEqual(entries['package.json']['previousSha256'], source.sha((baseline / 'package.json').read_bytes()))
         self.assertNotIn('.env', entries)
-        self.assertEqual({entry['path']: entry['sha256'] for entry in manifest['baselineFiles']}, {name: source.sha(data) for name, data in source.collect_files(baseline).items()})
+        self.assertEqual({entry['path']: entry['sha256'] for entry in manifest['baselineFiles']}, {name: source.sha(data) for name, data in source.collect_files(baseline, legacy_baseline=True).items()})
         self.assertIn('src/index.js', {entry['path'] for entry in manifest['baselineFiles']})
         with zipfile.ZipFile(self.root / 'update.zip') as archive:
             prefix = manifest['package'] + '/'
             self.assertNotIn(prefix + 'payload/src/removed.js', archive.namelist())
+            self.assertNotIn(prefix + 'payload/install.sh', archive.namelist())
             self.assertIn(prefix + 'apply-incremental-update.py', archive.namelist())
             self.assertIn(prefix + 'update-manager.py', archive.namelist())
 

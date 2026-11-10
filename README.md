@@ -63,9 +63,9 @@
 
 ### 第一阶段：安装 NapCat 并登录 QQ 机器人
 
-NapCat 是一个基于 QQNT 的 OneBot 11 协议实现框架，本机器人依赖它来发送 QQ 群消息。
+NapCat 是一个基于 QQNT 的 OneBot 11 协议实现框架，本机器人依赖它来发送 QQ 群消息。NapCat 需要单独安装，仓库和 Bot 源码包不提供 NapCat 安装脚本或安装包。
 
-1. 前往 [NapCat 官方文档](https://napneko.github.io/guide/napcat) 下载并安装 NapCat
+1. 前往 [NapCat 官方文档](https://napneko.github.io/guide/napcat)，按你的操作系统选择安装方式
 2. 启动 NapCat，扫描二维码登录你的 QQ 机器人账号
 3. 确认 NapCat WebUI 可以正常访问（默认地址通常是 http://127.0.0.1:6099 或 http://127.0.0.1:8100，具体看你的配置）
 

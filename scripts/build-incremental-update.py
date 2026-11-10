@@ -16,7 +16,7 @@ included, sha = policy.included, policy.sha
 def build_incremental(root, baseline, output):
     root, baseline, output = Path(root), Path(baseline), Path(output)
     current = policy.collect_files(root)
-    previous = policy.collect_files(baseline)
+    previous = policy.collect_files(baseline, legacy_baseline=True)
     policy.require_no_secrets(current, [root / ".env"])
     to_version = policy.project_version(current)
     from_version = policy.project_version(previous)
