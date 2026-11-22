@@ -171,6 +171,11 @@ async function runLiveStatusCheck(napcatClient, overrideConfig) {
       status[rk] = rawStatus[rk];
     }
   }
+  function legacyRoomStatus(roomId, uid) {
+    if (!roomId || String(roomId) === uid) return null;
+    var record = status[String(roomId)];
+    return record && (!record.uid || String(record.uid) === uid) ? record : null;
+  }
 
   // ===== 一次性迁移旧版本的通知状态 =====
   // 旧版本把 liveNotified 存在 status[uid] 里（同 UID 多群会互相阻塞），
@@ -182,7 +187,7 @@ async function runLiveStatusCheck(napcatClient, overrideConfig) {
       var mroom = mrooms[mri];
       var muid = mroom.uid ? String(mroom.uid) : null;
       if (!muid) continue;
-      var oldSt = status[muid] || status[String(mroom.roomId)] || null;
+      var oldSt = status[muid] || legacyRoomStatus(mroom.roomId, muid);
       if (oldSt && oldSt.liveNotified) {
         if (!status.__notified || typeof status.__notified !== "object") {
           status.__notified = Object.create(null);
@@ -241,6 +246,21 @@ async function runLiveStatusCheck(napcatClient, overrideConfig) {
   var notified = 0;
   var errors = 0;
   var liveEnded = [];
+  var checkedAt = Date.now();
+  var checks = Object.create(null);
+  function recordLiveCheck(room, failed, liveStatus) {
+    if (!room.groupId) return;
+    var group = String(room.groupId);
+    var uid = String(room.uid || "");
+    var roomId = String(room.roomId || "");
+    var previous = status.__checks?.[group];
+    if (previous?.uid !== uid || previous?.roomId !== roomId) previous = null;
+    checks[group] = {
+      uid: uid, roomId: roomId, liveCheckFailed: failed,
+      liveCheckedAt: failed ? previous?.liveCheckedAt || 0 : checkedAt,
+      liveStatus: failed ? previous?.liveStatus : liveStatus
+    };
+  }
   // 每个 UID 每轮只有一次观测；所有群共享防抖结果和上一轮快照。
   var observations = new Map();
 
@@ -252,6 +272,7 @@ async function runLiveStatusCheck(napcatClient, overrideConfig) {
     var room = config.rooms[ri2];
     var uid = room.uid ? String(room.uid) : (legacyUidMap[String(room.roomId)] || null);
     if (!uid) {
+      recordLiveCheck(room, true);
       errors++;
       continue;
     }
@@ -271,11 +292,8 @@ async function runLiveStatusCheck(napcatClient, overrideConfig) {
       : infos.get(key);
     // 兼容：旧 status 以房间号存储，读取时顺带迁移
 
-    if (!roomInfo || roomInfo.error) {
-      errors++;
-      continue;
-    }
-    if (roomInfo.uid && String(roomInfo.uid) !== uid) {
+    if (!roomInfo || roomInfo.error || (roomInfo.uid && String(roomInfo.uid) !== uid)) {
+      recordLiveCheck(room, true);
       errors++;
       continue;
     }
@@ -283,6 +301,9 @@ async function runLiveStatusCheck(napcatClient, overrideConfig) {
     if (!room.roomId && roomInfo.roomId) {
       room.roomId = String(roomInfo.roomId);
     }
+    var legacy = legacyRoomStatus(room.roomId, key);
+    var reportedLiveStatus = Number(roomInfo.liveStatus);
+    recordLiveCheck(room, false, [0, 1, 2].includes(reportedLiveStatus) ? reportedLiveStatus : undefined);
 
     // ===== 每对象个性化设置（缺省跟随全局） =====
     var atAllLive = roomSetting(room, "atAllLive", config) === true;
@@ -298,7 +319,8 @@ async function runLiveStatusCheck(napcatClient, overrideConfig) {
     // 不同的真实状态时，才切换有效状态。首次运行（无历史）直接采信真实状态。 =====
     var observation = observations.get(key);
     if (!observation) {
-      var previous = status[key] || status[String(room.roomId)];
+      var previous = status[key] || legacy;
+      if (previous?.liveStatus !== 0 && previous?.liveStatus !== 1) previous = null;
       var previousLive = !!previous && previous.liveStatus === 1;
       var realLive = roomInfo.liveStatus === 1;
       var pending = !!previous && realLive !== previousLive && previous._pendingLive !== realLive;
@@ -349,6 +371,7 @@ async function runLiveStatusCheck(napcatClient, overrideConfig) {
 
         try {
           await napcatClient.sendGroupMsg(room.groupId, liveMsg);
+          console.info("[Notifier] 已发送开播提醒（UID " + uid + "，房间 " + roomIdForMsg + "，群 " + room.groupId + "）");
           notified++;
           globalSendCount++;
           liveNotified = true;
@@ -385,6 +408,7 @@ async function runLiveStatusCheck(napcatClient, overrideConfig) {
 
         try {
           await napcatClient.sendGroupMsg(room.groupId, offlineMsg);
+          console.info("[Notifier] 已发送下播提醒（UID " + uid + "，房间 " + roomIdForMsg + "，群 " + room.groupId + "）");
           notified++;
           globalSendCount++;
           liveNotified = false;
@@ -417,12 +441,13 @@ async function runLiveStatusCheck(napcatClient, overrideConfig) {
         ? roomInfo.liveTime : (prevStatus.liveTime || "")
     };
     // 清理旧房间号键（迁移完成）
-    if (String(room.roomId) && String(room.roomId) !== key && status[String(room.roomId)]) {
+    if (legacy) {
       delete status[String(room.roomId)];
     }
   }
 
   // 将本地的 status 拷贝写回 config.runtime.status（否则新增字段不持久化）
+  status.__checks = checks;
   config.runtime.status = status;
 
   if (!overrideConfig) {

@@ -45,6 +45,7 @@ function isSafeKey(key) {
 }
 
 // ===== 加载 .env =====
+var launchEnvironment = { ...process.env };
 (function loadEnv() {
   var envPath = path.join(__dirname, "..", ".env");
   try {
@@ -92,12 +93,23 @@ var loadConfig = require("./config").loadConfig;
 var saveConfig = require("./config").saveConfig;
 var withConfigLock = require("./config").withConfigLock;
 var roomSetting = require("./config").roomSetting;
+var { CONFIG_PATH } = require("./config");
+var { createBotLog } = require("./bot-log");
+var { createBotRestart, RESTART_EXIT_CODE } = require("./bot-restart");
+var { createAdminCommands, MAX_EVENT_AGE_SEC } = require("./admin-commands");
 
 var WEB_PORT = safeParseInt(process.env.WEB_PORT || "3001", 3001, 1, 65535);
 var WEB_HOST = process.env.WEB_HOST || "127.0.0.1";
 var NAPCAT_HTTP_URL = process.env.NAPCAT_HTTP_URL || "http://127.0.0.1:3000";
 var NAPCAT_TOKEN = String(process.env.NAPCAT_TOKEN || "").trim();
 var ENV_CHECK_INTERVAL = safeParseInt(process.env.CHECK_INTERVAL || "30000", 30000, 10000, 3600000);
+var dockerSupervised = process.env.STREAM_ROBOT_UPDATE_MODE === "image" &&
+  ["bot", "combined"].includes(process.env.STREAM_ROBOT_SERVICE);
+var dashboardPassword = dockerSupervised ? String(process.env.STREAM_ROBOT_WEBUI_PASSWORD || "") : "";
+
+function effectiveCheckInterval(config) {
+  return config?.checkInterval || ENV_CHECK_INTERVAL;
+}
 
 function isLoopbackHost(host) {
   var normalized = String(host || "").trim().toLowerCase();
@@ -106,8 +118,16 @@ function isLoopbackHost(host) {
 
 // 此服务持有 QQ 与第三方凭据，直接以 HTTP 暴露到网络会泄露令牌。
 // 如需远程管理，请让受控的 HTTPS 反向代理连接到本机回环地址。
-if (!isLoopbackHost(WEB_HOST)) {
+if (!isLoopbackHost(WEB_HOST) && !(dockerSupervised && WEB_HOST === "0.0.0.0")) {
   console.error("WEB_HOST 只能绑定回环地址。远程管理请使用 HTTPS 反向代理连接到 127.0.0.1。");
+  process.exit(1);
+}
+if (dockerSupervised && dashboardPassword.length < 24) {
+  console.error("Docker Bot 缺少后台登录口令，请使用发布包中的 Docker 托管器启动。");
+  process.exit(1);
+}
+if (dockerSupervised && String(process.env.ONEBOT_EVENT_TOKEN || "").trim().length < 16) {
+  console.error("Docker Bot 缺少事件签名令牌，请检查发布包中的 Docker 托管器配置。");
   process.exit(1);
 }
 if (NAPCAT_TOKEN.length < 16) {
@@ -154,6 +174,43 @@ function safeLoadConfig() {
     return null;
   }
 }
+
+var adminDataDirectory = path.join(path.dirname(CONFIG_PATH), "admin");
+var botLog = createBotLog(path.join(adminDataDirectory, "log"), {
+  getSecrets: function () {
+    var config = safeLoadConfig();
+    var secrets = [NAPCAT_TOKEN, dashboardPassword, process.env.ONEBOT_EVENT_TOKEN, process.env.STREAM_ROBOT_UPDATE_ADMIN_TOKEN,
+      process.env.NAPCAT_WEBUI_TOKEN, process.env.WEBUI_TOKEN];
+    if (config) {
+      var cookie = config.dynamicCookie || "";
+      secrets.push(cookie, config.biliAuth?.refreshToken);
+      secrets.push(...cookie.split(";").map(function (part) { return part.trim().split(/=(.*)/s)[1]; })
+        .filter(function (value) { return value && value.length >= 8; }));
+      var providers = [config.aiProviderConfig, config.danmuAiProviderConfig];
+      for (var room of config.rooms) providers.push(room.settings?.aiProviderConfig, room.settings?.danmuAiProviderConfig);
+      for (var provider of providers) if (provider) secrets.push(provider.apiKey, provider.token);
+    }
+    return secrets;
+  }
+});
+botLog.captureConsole();
+var foregroundLauncher = process.env.STREAM_ROBOT_LAUNCHER_PID === String(process.ppid) &&
+  process.env.STREAM_ROBOT_MANAGED !== "1" && !dockerSupervised;
+var botRestart = createBotRestart({
+  directory: adminDataDirectory,
+  environment: launchEnvironment,
+  supervised: foregroundLauncher || process.env.STREAM_ROBOT_MANAGED === "1" || dockerSupervised,
+  runExclusive: function (task) {
+    return liveReportModule.drainForRestart(function () {
+      return withConfigLock(function () { return shuttingDown ? false : task(); });
+    });
+  },
+  shutdown: function () { return shutdown(true, foregroundLauncher ? RESTART_EXIT_CODE : 0); },
+  cooldownMs: (MAX_EVENT_AGE_SEC + 31) * 1000
+});
+var adminCommands = createAdminCommands({
+  napcatClient: napcatClient, log: botLog, reboot: botRestart, getConfig: safeLoadConfig, getCheckInterval: effectiveCheckInterval
+});
 
 console.log("========================================");
 console.log("  Stream-Robot 哔哩哔哩开播提醒机器人");
@@ -240,11 +297,12 @@ var pendingReconcile = false;
 
 // 同步弹幕连接与会话（配置变化 / 定期校准都会调用）
 async function reconcileDanmuTargets() {
+  if (shuttingDown) return;
   if (isReconciling) { pendingReconcile = true; return; }
   isReconciling = true;
   try {
     var targets = await computeDanmuTargets();
-    await danmuHub.setTargets(targets);
+    if (!shuttingDown) await danmuHub.setTargets(targets);
   } catch (e) {
     console.error("[弹幕] 连接同步失败：" + (e && e.message ? e.message : "未知错误"));
   } finally {
@@ -258,6 +316,7 @@ async function reconcileDanmuTargets() {
 
 // 防抖：配置保存可能连续触发，合并为一次同步
 function scheduleDanmuReconcile(delayMs) {
+  if (shuttingDown) return;
   if (reconcileTimer) clearTimeout(reconcileTimer);
   reconcileTimer = setTimeout(function () {
     reconcileTimer = null;
@@ -267,6 +326,8 @@ function scheduleDanmuReconcile(delayMs) {
 
 var webApp = createWebApp(napcatClient, {
   port: WEB_PORT,
+  dashboardPassword: dashboardPassword,
+  adminCommands: adminCommands,
   guardMonitor: guardMonitor,
   liveReport: liveReportModule,
   danmuAi: danmuAi,
@@ -280,7 +341,7 @@ var webApp = createWebApp(napcatClient, {
 webApp.biliAuth.start();
 
 var webServer = webApp.app.listen(webApp.port, WEB_HOST, function () {
-  console.log("WebUI 已启动: http://" + WEB_HOST + ":" + webApp.port);
+  console.info("WebUI 已启动: http://" + WEB_HOST + ":" + webApp.port);
 
   // 启动时测试 NapCat 连接（带完整错误处理）
   napcatClient.checkRoot().then(function (rootCheck) {
@@ -313,7 +374,7 @@ var isChecking = false;
 // CHECK_INTERVAL=30000 时对齐到 0s/30s/60s 的整点刻度
 function nextPollDelay() {
   var config = safeLoadConfig();
-  var checkInterval = config && config.checkInterval ? config.checkInterval : ENV_CHECK_INTERVAL;
+  var checkInterval = effectiveCheckInterval(config);
   var now = Date.now();
   var boundary = Math.ceil(now / checkInterval) * checkInterval;
   var delay = boundary - now;
@@ -323,6 +384,7 @@ function nextPollDelay() {
 }
 
 function scheduleNextRun() {
+  if (shuttingDown) return;
   if (pollTimer) clearTimeout(pollTimer);
   pollTimer = setTimeout(runCheck, nextPollDelay());
 }
@@ -331,7 +393,7 @@ function restartPolling() {
   if (pollTimer) clearTimeout(pollTimer);
   scheduleNextRun();
   var config = safeLoadConfig();
-  var interval = config && config.checkInterval ? config.checkInterval : ENV_CHECK_INTERVAL;
+  var interval = effectiveCheckInterval(config);
   console.log("直播轮询间隔已更新（每 " + (interval / 1000) + " 秒）");
 }
 
@@ -358,7 +420,8 @@ async function runCheck() {
   try {
     var result = await checkLiveStatus(napcatClient);
     if (result.checked > 0) {
-      console.log("[" + new Date().toLocaleTimeString("zh-CN") + "] 检查" + result.checked + "个房间, 通知" + result.notified + "次" + (result.errors ? ", 错误" + result.errors : ""));
+      var logCheck = result.errors ? console.warn : console.log;
+      logCheck("[" + new Date().toLocaleTimeString("zh-CN") + "] 检查" + result.checked + "个房间, 通知" + result.notified + "次" + (result.errors ? ", 错误" + result.errors : ""));
     }
     // 周日直播结束时立即刷新一次粉丝数，让动态板随下播发送；常规采样仍保持低频。
     if (result.liveEnded && result.liveEnded.length) {
@@ -376,7 +439,7 @@ async function runCheck() {
 function startPolling() {
   scheduleNextRun();
   var config = safeLoadConfig();
-  var interval = config && config.checkInterval ? config.checkInterval : ENV_CHECK_INTERVAL;
+  var interval = effectiveCheckInterval(config);
   console.log("直播状态轮询已启动（每 " + (interval / 1000) + " 秒，对齐到固定时刻）");
 }
 
@@ -399,6 +462,7 @@ function restartDynamicsTimer() {
 }
 
 function scheduleDynamicsNext() {
+  if (shuttingDown) return;
   var cfg = safeLoadConfig();
   var interval = (cfg && cfg.dynamicIntervalSec > 0) ? cfg.dynamicIntervalSec * 1000 : 60000;
   if (dynTimer) clearTimeout(dynTimer);
@@ -421,13 +485,14 @@ async function runDynamicCheck() {
     if (!res) return;
     var ts = "[" + new Date().toLocaleTimeString("zh-CN") + "] ";
     if (res.skipped === "no_config") {
-      console.log(ts + "动态轮询: 配置读取失败");
+      console.warn(ts + "动态轮询: 配置读取失败");
     } else if (res.skipped === "disabled") {
       console.log(ts + "动态轮询: 跳过（未开启图文动态/投稿视频转发）");
     } else if (res.skipped === "no_cookie") {
-      console.log(ts + "动态轮询: 跳过（未配置B站Cookie）");
+      console.warn(ts + "动态轮询: 跳过（未配置B站Cookie）");
     } else {
-      console.log(ts + "动态轮询: 图文对象" + res.dynChecked + "个/投稿对象" + res.videoChecked + "个, 转发图文" + res.forwardedDynamic + "条, 转发投稿" + res.forwardedVideo + "条" + (res.errors ? ", 错误" + res.errors : ""));
+      var logCheck = res.errors ? console.warn : console.log;
+      logCheck(ts + "动态轮询: 图文对象" + res.dynChecked + "个/投稿对象" + res.videoChecked + "个, 转发图文" + res.forwardedDynamic + "条, 转发投稿" + res.forwardedVideo + "条" + (res.errors ? ", 错误" + res.errors : ""));
     }
   } catch (e) {
     console.error("[动态] 检查失败");
@@ -448,6 +513,7 @@ var isFollowerChecking = false;
 var FOLLOWER_CHECK_INTERVAL = 5 * 60 * 1000;
 
 function scheduleFollowersNext() {
+  if (shuttingDown) return;
   if (followerTimer) clearTimeout(followerTimer);
   followerTimer = setTimeout(runFollowerCheck, FOLLOWER_CHECK_INTERVAL);
 }
@@ -461,12 +527,13 @@ async function runFollowerCheck() {
 }
 
 async function runFollowerCheckNow() {
-  if (isFollowerChecking) return null;
+  if (shuttingDown || isFollowerChecking) return null;
   isFollowerChecking = true;
   try {
     var result = await checkFollowers(napcatClient);
-    if (result.checked > 0) {
-      console.log("[" + new Date().toLocaleTimeString("zh-CN") + "] 粉丝监测 " + result.checked + " 个对象，通知 " + result.notified + " 次" + (result.errors ? ", 错误 " + result.errors : ""));
+    if (result.checked > 0 || result.errors) {
+      var logCheck = result.errors ? console.warn : console.log;
+      logCheck("[" + new Date().toLocaleTimeString("zh-CN") + "] 粉丝监测 " + result.checked + " 个对象，通知 " + result.notified + " 次" + (result.errors ? ", 错误 " + result.errors : ""));
     }
     return result;
   } catch (e) {
@@ -510,6 +577,7 @@ function getShanghaiDateParts(date) {
 }
 
 function scheduleBirthdayGreetingCheck() {
+  if (shuttingDown) return;
   if (birthdayTimer) clearTimeout(birthdayTimer);
   birthdayTimer = setTimeout(runBirthdayGreetingCheck, 60 * 1000);
 }
@@ -523,10 +591,6 @@ async function runBirthdayGreetingCheck() {
 
     var config = loadConfig();
     if (!config) return;
-    if (!config.runtime || typeof config.runtime !== "object") config.runtime = {};
-    if (!config.runtime.birthdayWishes || typeof config.runtime.birthdayWishes !== "object") {
-      config.runtime.birthdayWishes = Object.create(null);
-    }
     var groups = Object.create(null);
     (Array.isArray(config.rooms) ? config.rooms : []).forEach(function (room) {
       if (room && String(room.roomId || "") === BIRTHDAY_ROOM_ID && room.groupId) {
@@ -536,21 +600,23 @@ async function runBirthdayGreetingCheck() {
     var groupIds = Object.keys(groups);
     for (var i = 0; i < groupIds.length; i++) {
       var groupId = groupIds[i];
-      if (Number(config.runtime.birthdayWishes[groupId]) === date.year) continue;
       try {
-        await napcatClient.sendGroupMsg(groupId, [
-          { type: "at", data: { qq: BIRTHDAY_QQ } },
-          { type: "text", data: { text: "祝顾俟不咕咕生日快乐！" } }
-        ]);
-        config.runtime.birthdayWishes[groupId] = date.year;
-        // 与其它"读-改-写"任务串行落盘（saveConfig 自身不抛错，兜底防未处理拒绝）
-        // Reload inside the lock: a Cookie renewal may have replaced the config
-        // object while the message was being sent.
-        await withConfigLock(function () {
+        // Keep the send and its year marker in the same restart-safe operation.
+        await withConfigLock(async function () {
           var latest = loadConfig();
-          latest.runtime.birthdayWishes[groupId] = date.year;
+          var runtime = latest.runtime ||= {};
+          var wishes = runtime.birthdayWishes ||= Object.create(null);
+          if (Number(wishes[groupId]) === date.year || !latest.rooms.some(function (room) {
+            return String(room.groupId) === groupId && String(room.roomId || "") === BIRTHDAY_ROOM_ID;
+          })) return;
+          await napcatClient.sendGroupMsg(groupId, [
+            { type: "at", data: { qq: BIRTHDAY_QQ } },
+            { type: "text", data: { text: "祝顾俟不咕咕生日快乐！" } }
+          ]);
+          console.info("[生日祝福] 已发送祝福至群 " + groupId);
+          wishes[groupId] = date.year;
           saveConfig(latest);
-        }).catch(function () { /* 忽略 */ });
+        });
       } catch (e) {
         console.error("[生日祝福] 群消息发送失败");
       }
@@ -578,11 +644,12 @@ if (danmuReconcileTimer.unref) danmuReconcileTimer.unref();
 
 var shuttingDown = false;
 var managerWatchdog = null;
-function shutdown() {
+async function shutdown(insideConfigLock, exitCode = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
-  console.log("\n正在退出...");
+  console.info("Bot 正在退出");
   webServer.close();
+  webServer.closeAllConnections();
   webApp.biliAuth.stop();
   if (pollTimer) clearTimeout(pollTimer);
   if (dynTimer) clearTimeout(dynTimer);
@@ -591,12 +658,22 @@ function shutdown() {
   if (reconcileTimer) clearTimeout(reconcileTimer);
   if (danmuReconcileTimer) clearInterval(danmuReconcileTimer);
   if (managerWatchdog) clearInterval(managerWatchdog);
+  // QQ reboots already hold the lock and run after prior notification writes.
+  // Signals have a grace period before the outer service manager takes over.
+  if (insideConfigLock !== true) {
+    var deadline;
+    await Promise.race([
+      withConfigLock(function () {}),
+      new Promise(function (resolve) { deadline = setTimeout(resolve, 8000); })
+    ]);
+    clearTimeout(deadline);
+  }
   try { liveReportModule.stop(); } catch (e) { /* 忽略 */ }
   try { danmuAi.stop(); } catch (e) { /* 忽略 */ }
   try { danmuHub.closeAll(); } catch (e) { /* 忽略 */ }
-  require("./local-ocr").closeLocalOcr();
-  require("./ai-conversation").flushConversationStores();
-  process.exit(0);
+  try { require("./local-ocr").closeLocalOcr(); } catch (e) { console.error("本地 OCR 停止失败"); }
+  try { require("./ai-conversation").flushConversationStores(); } catch (e) { console.error("会话状态保存失败"); }
+  process.exit(exitCode);
 }
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);

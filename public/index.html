@@ -532,6 +532,12 @@
         </div>
         <div class="settings-stack settings-tab-panel" data-settings-panel="runtime" hidden>
           <section class="content-card settings-section">
+            <div class="section-heading"><div><h2>QQ 管理员指令</h2><p id="admin-event-auth-status"></p></div></div>
+            <label class="setting-row"><span><strong>允许管理员指令</strong><small>监听对象须单独开启管理员模式并填写管理员 QQ。</small></span><span class="toggle"><input type="checkbox" id="toggle-admin-commands"><span class="toggle-slider"></span></span></label>
+            <label class="setting-row"><span><strong>允许通过 QQ 重启 Bot</strong><small>重启会短暂中断全部监听对象的服务。</small></span><span class="toggle"><input type="checkbox" id="toggle-admin-reboot"><span class="toggle-slider"></span></span></label>
+            <div class="runtime-actions"><button id="btn-save-admin-commands" class="btn btn-primary" type="button">保存管理员指令设置</button></div>
+          </section>
+          <section class="content-card settings-section">
             <div class="section-heading"><div><h2>直播轮询</h2><p>保存后立即重启轮询定时器，无需重启机器人。</p></div></div>
             <div class="settings-fields runtime-fields">
               <div class="form-group runtime-interval-field"><label for="input-check-interval">CHECK_INTERVAL（秒）</label><input type="number" id="input-check-interval" class="form-control" min="10" max="3600" step="1" placeholder="30"><p class="field-hint">允许范围为 10 秒到 1 小时。未保存时使用 .env 中的值。</p></div>

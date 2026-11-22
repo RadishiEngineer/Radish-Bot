@@ -109,7 +109,19 @@ async function main() {
   assert.strictEqual(crossRec.state.danmuCount, 1);
   now += 1000; live(cross); danmu(cross, "新场");
   assert.strictEqual(crossRec.state.danmuCount, 1);
+  let restartCalled = false;
+  const restarting = cross.drainForRestart(() => {
+    restartCalled = true;
+    assert.strictEqual(sent.length, sendsStart + 2, "重启前须完成已开始的报告发送");
+    const disk = JSON.parse(fs.readFileSync(dataPath, "utf8"));
+    assert.strictEqual(disk.recorders["100"].live, true, "新场采集须在重启前落盘");
+    return false;
+  });
+  await Promise.resolve();
+  assert.strictEqual(restartCalled, false);
   releaseFirst.resolve();
+  assert.strictEqual(await restarting, false);
+  assert.strictEqual(restartCalled, true);
   await until(() => sent.length === sendsStart + 2);
   assert.deepStrictEqual(rendered.slice(renderStart).map(p => p.all_danmu), [["旧场"], ["旧场"]]);
   assert.strictEqual(cross._recorders["100"], crossRec);

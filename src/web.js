@@ -10,7 +10,10 @@ const { resolveStreamerName } = require("./streamer-name");
 const { checkLiveStatus, buildMessageFromTemplate, formatDuration } = require("./notifier");
 const { buildFollowerMessage } = require("./followers");
 const { createEventHandler } = require("./events");
-const { parseAnchorQQs } = require("./ai-conversation");
+const { parseAnchorQQs, qqId } = require("./ai-conversation");
+const { parseAdminCommand, isRoomAdmin } = require("./admin-commands");
+const { registerUpdateRoutes, equalSecret } = require("./update-control");
+const { createHash, createHmac, timingSafeEqual } = require("node:crypto");
 const { DEFAULT_MODERATION_WARNING, validateModerationSettings, safeImageUrl, safeImageFile } = require("./moderation");
 const { createDynamicsMonitor } = require("./dynamics");
 const { getRoomInfo, getRoomInfoByUid, getMasterInfo, getFollowerCount, isValidId, isBiliUrl, retryOnRateLimit } = require("./bilibili");
@@ -113,6 +116,55 @@ function readAiProviderConfig(raw, previous) {
     if (input.clearApiKey === true) input.apiKey = "";
     if (input.clearToken === true) input.token = "";
     return sanitizeAiProviderConfig(input, oldAi);
+}
+
+function validateRoomSettings(settings) {
+  var aiError = validateRoomAiSettings(settings);
+  if (aiError || !settings) return aiError;
+  var accounts = settings.adminQQs === undefined ? [] : parseAnchorQQs(settings.adminQQs);
+  if (accounts === null) return "管理员 QQ 须为 5 至 11 位数字，最多 20 个，用逗号或换行分隔";
+  if ((settings.adminModeEnabled !== undefined && typeof settings.adminModeEnabled !== "boolean") ||
+      (settings.adminLogsEnabled !== undefined && typeof settings.adminLogsEnabled !== "boolean")) {
+    return "管理员模式开关格式无效";
+  }
+  if (settings.adminModeEnabled === true && !accounts.length) return "启用管理员模式时须填写至少一个管理员 QQ";
+  return "";
+}
+
+var ROOM_IDENTITY_FIELDS = ["uid", "roomId", "groupId", "name"];
+var ROOM_ADMIN_FIELDS = ["adminModeEnabled", "adminLogsEnabled", "adminQQs"];
+function adminConfigRevision(config) {
+  var rooms = config.rooms.map(function (room) {
+    return [room.groupId, room.uid, room.roomId, room.settings?.adminModeEnabled === true,
+      room.settings?.adminLogsEnabled !== false, room.settings?.adminQQs || ""];
+  });
+  return createHash("sha256").update(JSON.stringify([
+    config.adminCommandsEnabled !== false, config.adminRebootEnabled !== false, rooms
+  ])).digest("hex");
+}
+
+function includesRoomAdminSettings(room) {
+  return room?.settings && ROOM_ADMIN_FIELDS.some(function (key) {
+    return Object.hasOwn(room.settings, key);
+  });
+}
+
+function hasRoomAdminSnapshot(snapshot) {
+  return typeof snapshot?.adminModeEnabled === "boolean" && typeof snapshot.adminLogsEnabled === "boolean" &&
+    typeof snapshot.adminQQs === "string";
+}
+
+function matchesRoomSnapshot(current, snapshot) {
+  return current && snapshot && typeof snapshot === "object" && !Array.isArray(snapshot) &&
+    ROOM_IDENTITY_FIELDS.every(function (key) {
+      return String(current[key] || "") === String(snapshot[key] || "");
+    }) && (snapshot.adminModeEnabled === undefined || snapshot.adminModeEnabled === (current.settings?.adminModeEnabled === true)) &&
+    (snapshot.adminLogsEnabled === undefined || snapshot.adminLogsEnabled === (current.settings?.adminLogsEnabled !== false)) &&
+    (snapshot.adminQQs === undefined || snapshot.adminQQs === (current.settings?.adminQQs || ""));
+}
+
+function changedRoom(res) {
+  return res.status(409).json({ ok: false, code: "ROOM_CHANGED", error: "该监听对象已被修改或移除，请刷新列表后重试" });
 }
 
 function readRoomSettings(raw, previous) {
@@ -410,6 +462,19 @@ function createWebApp(napcatClient, opts) {
   var liveReport = opts.liveReport || null;       // 直播报告模块实例（可选）
   var app = express();
   var port = opts.port || 3001;
+  var eventToken = String(opts.eventToken ?? process.env.ONEBOT_EVENT_TOKEN ?? "").trim();
+  var canAuthenticateEvents = eventToken.length >= 16;
+  var dashboardPassword = opts.dashboardPassword;
+  var authenticatedEvent = Symbol("authenticatedOneBotEvent");
+  function isEventPath(req) { return /^\/onebot\/event\/?$/i.test(req.path); }
+  function publicAdminSettings(config) {
+    return {
+      adminCommandsEnabled: config.adminCommandsEnabled !== false,
+      adminRebootEnabled: config.adminRebootEnabled !== false,
+      adminEventAuthConfigured: canAuthenticateEvents,
+      adminConfigRevision: adminConfigRevision(config)
+    };
+  }
   app.disable("x-powered-by");
   app.use(function (req, res, next) {
     if (req.path.indexOf("/api/bili-auth") === 0) res.setHeader("Cache-Control", "no-store");
@@ -420,7 +485,29 @@ function createWebApp(napcatClient, opts) {
     res.setHeader("Permissions-Policy", "geolocation=(), microphone=(), camera=()");
     next();
   });
-  app.use(express.json({ limit: "256kb" }));
+  if (dashboardPassword) {
+    app.use(function (req, res, next) {
+      // These explicit update routes have their own Bearer or local health
+      // authentication and must be able to use those credentials directly.
+      if (isEventPath(req) || /^\/api\/update\/(health|status|apply)\/?$/i.test(req.path)) return next();
+      var authorization = /^Basic ([A-Za-z0-9+/=]+)$/i.exec(req.headers.authorization || "");
+      var credential = authorization ? Buffer.from(authorization[1], "base64").toString("utf8") : "";
+      if (equalSecret(credential, "admin:" + dashboardPassword)) return next();
+      res.setHeader("WWW-Authenticate", 'Basic realm="Stream Robot", charset="UTF-8"');
+      res.setHeader("Cache-Control", "no-store");
+      res.status(401).send("Stream Robot 管理后台需要登录。");
+    });
+  }
+  app.use(express.json({
+    limit: "256kb",
+    verify: function (req, res, bytes) {
+      if (!canAuthenticateEvents || req.method !== "POST" || !isEventPath(req)) return;
+      var signature = String(req.headers["x-signature"] || "");
+      if (!/^sha1=[a-f0-9]{40}$/i.test(signature)) return;
+      var expected = createHmac("sha1", eventToken).update(bytes).digest();
+      req[authenticatedEvent] = timingSafeEqual(expected, Buffer.from(signature.slice(5), "hex"));
+    }
+  }));
   app.use(express.urlencoded({ extended: true, limit: "256kb" }));
 
   // 使用 Router 统一应用速率限制和 CSRF 防护到所有 API 端点
@@ -450,7 +537,7 @@ function createWebApp(napcatClient, opts) {
   });
 
   // 普通 WebUI/API 登录仍由外层站点校验；代码更新另外要求应用内管理员凭据。
-  require("./update-control").registerUpdateRoutes(apiRouter);
+  registerUpdateRoutes(apiRouter);
   var biliAuth = opts.biliAuth || createBiliAuthManager({
     loadConfig: loadConfig, saveConfig: saveConfig, withConfigLock: withConfigLock,
     onChange: function (config) {
@@ -474,20 +561,37 @@ function createWebApp(napcatClient, opts) {
   }));
 
   // ===== /onebot/event 事件上报端点（NapCat 通过 HTTP 上报事件到此，绕过 CSRF） =====
-  function eventRateLimit(req, res, next) {
+  function isAdminEvent(req, body) {
+    if (!body || req[authenticatedEvent] !== true || !opts.adminCommands || body.post_type !== "message" ||
+        body.message_type !== "group" || !parseAdminCommand(body.message)) return false;
+    var selfId = qqId(body.self_id);
+    var sender = qqId(body.user_id);
+    if (!selfId || !sender || sender === selfId || !body.message.some(function (segment) {
+      return segment.type === "at" && qqId(segment.data.qq) === selfId;
+    })) return false;
+    var config = loadConfig();
+    if (config.adminCommandsEnabled === false) return false;
+    var matches = config.rooms.filter(function (room) { return String(room.groupId) === String(body.group_id); });
+    return matches.length === 1 && isRoomAdmin(matches[0], sender);
+  }
+  function eventRateLimit(req, res, body) {
     var ip = String((req.connection && req.connection.remoteAddress) || req.socket.remoteAddress || "unknown")
       .replace(/^::ffff:/, "").replace(/^::1$/, "127.0.0.1");
+    var priority = isAdminEvent(req, body);
+    var key = priority ? "admin:" + ip : ip;
+    var maximum = priority ? 60 : EVENT_MAX;
     var now = Date.now();
-    var rec = _eventRate.get(ip);
+    var rec = _eventRate.get(key);
     if (!rec || (now - rec.ts) > EVENT_WINDOW_MS) {
-      _eventRate.set(ip, { ts: now, count: 1 });
-      return next();
+      _eventRate.set(key, { ts: now, count: 1 });
+      return true;
     }
     rec.count++;
-    if (rec.count > EVENT_MAX) {
-      return res.status(429).json({ status: "too_many" });
+    if (rec.count > maximum) {
+      res.status(429).json({ status: "too_many" });
+      return false;
     }
-    next();
+    return true;
   }
   // OneBot 事件体白名单清洗：只保留事件处理所需字段并做类型校验，拒绝任意 JSON 注入
   var VALID_POST_TYPES = ["message", "notice", "request", "meta_event"];
@@ -495,6 +599,8 @@ function createWebApp(napcatClient, opts) {
     if (!body || typeof body !== "object" || Array.isArray(body)) return null;
     if (typeof body.post_type !== "string" || VALID_POST_TYPES.indexOf(body.post_type) === -1) return null;
     var out = { post_type: body.post_type };
+    if (Number.isSafeInteger(body.time) && body.time > 0) out.time = body.time;
+    if (typeof body.self_id === "string" || Number.isSafeInteger(body.self_id)) out.self_id = body.self_id;
     // 群号/用户ID/被戳对象ID：仅接受数字（或纯数字字符串）
     if (typeof body.group_id === "number") out.group_id = body.group_id;
     else if (typeof body.group_id === "string" && /^[0-9]{1,20}$/.test(body.group_id)) out.group_id = Number(body.group_id);
@@ -547,16 +653,22 @@ function createWebApp(napcatClient, opts) {
   }
 
   var dynamicsMonitor = createDynamicsMonitor(napcatClient, loadConfig);
-  var eventHandler = createEventHandler(napcatClient, loadConfig, dynamicsMonitor, saveConfig);
+  var eventHandler = createEventHandler(napcatClient, loadConfig, dynamicsMonitor, saveConfig, opts.adminCommands);
 
-  app.post("/onebot/event", eventRateLimit, function (req, res) {
+  app.post("/onebot/event", function (req, res) {
     var eventBody = sanitizeEventBody(req.body);
+    if (!eventRateLimit(req, res, eventBody)) return;
+    if (dashboardPassword && req[authenticatedEvent] !== true) {
+      return res.status(403).json({ status: "invalid_signature" });
+    }
     if (!eventBody) {
       return res.status(400).json({ status: "bad_request" });
     }
     // handle 返回 Promise：不兜底的话链内未捕获异常会成为 unhandledRejection
     // （Node ≥15 默认终止进程）
-    eventHandler.handle(eventBody).catch(function (e) {
+    Promise.resolve().then(function () {
+      return eventHandler.handle(eventBody, req[authenticatedEvent] === true);
+    }).catch(function (e) {
       console.error("[OneBot] 事件处理异常: " + (e && e.message ? e.message : "未知错误"));
     });
     res.json({ status: "ok" });
@@ -571,6 +683,7 @@ function createWebApp(napcatClient, opts) {
     var config = loadConfig();
     res.json({
       ...publicDanmuAiSettings(config),
+      ...publicAdminSettings(config),
       rooms: config.rooms.map(publicRoom),
       atAllLive: config.atAllLive,
       atAllOffline: config.atAllOffline,
@@ -645,9 +758,11 @@ function createWebApp(napcatClient, opts) {
   // __notified[uid@群] 会让"删除后重新添加"的对象被视为"本轮已通知"，
   // 吞掉下一次开播提醒（与 DELETE /rooms/:idx 的清理行为保持一致）。
   function cleanupRoomRuntime(config, room) {
-    if (!room || !room.uid) return;
+    if (!room) return;
     var runtime = config.runtime = (config.runtime && typeof config.runtime === "object") ? config.runtime : {};
     var status = runtime.status = (runtime.status && typeof runtime.status === "object") ? runtime.status : {};
+    if (status.__checks) delete status.__checks[String(room.groupId || "")];
+    if (!room.uid) return;
     var stillUsed = (Array.isArray(config.rooms) ? config.rooms : []).some(function (r) {
       return String(r.uid) === String(room.uid);
     });
@@ -666,17 +781,44 @@ function createWebApp(napcatClient, opts) {
       var body = req.body || {};
       var identityError = validateRoomAiSettings(body);
       if (identityError) return res.status(400).json({ ok: false, error: identityError });
-      var config = loadConfig();
+      var stored = loadConfig();
+      var replacingRooms = Array.isArray(body.rooms);
+      var changesGlobalAdmin = typeof body.adminCommandsEnabled === "boolean" || typeof body.adminRebootEnabled === "boolean";
+      var expectedAdmin = body.expectedAdminSettings;
+      if ((expectedAdmin !== undefined || (changesGlobalAdmin && !replacingRooms)) && (!expectedAdmin ||
+          expectedAdmin.adminCommandsEnabled !== (stored.adminCommandsEnabled !== false) ||
+          expectedAdmin.adminRebootEnabled !== (stored.adminRebootEnabled !== false))) {
+        return res.status(409).json({ ok: false, error: "管理员指令设置已更改，请刷新页面后重试" });
+      }
+      var changesBulkAdmin = replacingRooms && (body.adminConfigRevision !== undefined ||
+        body.rooms.some(includesRoomAdminSettings) || stored.rooms.some(function (room) {
+          return room.settings?.adminModeEnabled === true || !!room.settings?.adminQQs;
+        }) || changesGlobalAdmin);
+      if (changesBulkAdmin && body.adminConfigRevision !== adminConfigRevision(stored)) {
+        return res.status(409).json({ ok: false, error: "管理员配置已变更，请重新读取当前配置后再批量保存" });
+      }
+      var config = { ...stored, runtime: replacingRooms ? structuredClone(stored.runtime) : stored.runtime };
       var credentialsChanged = false;
       if (typeof body.dynamicCookie === "string" &&
           (body.dynamicCookie.length > 16384 || /[\r\n\x00]/.test(body.dynamicCookie))) {
         return res.status(400).json({ ok: false, error: "Cookie 格式不正确" });
       }
 
-      if (Array.isArray(body.rooms)) {
+      if (replacingRooms) {
+        var groupCounts = new Map();
+        for (var entry of body.rooms) {
+          var group = validateGroupId(entry?.groupId);
+          if (group) groupCounts.set(group, (groupCounts.get(group) || 0) + 1);
+        }
         for (var aiRoom of body.rooms) {
-          var aiError = validateRoomAiSettings(aiRoom && aiRoom.settings);
-          if (aiError) return res.status(400).json({ ok: false, error: aiError });
+          var settingsError = validateRoomSettings(aiRoom && aiRoom.settings);
+          if (settingsError) return res.status(400).json({ ok: false, error: settingsError });
+          if (aiRoom?.settings?.adminModeEnabled === true && !validateGroupId(aiRoom.groupId)) {
+            return res.status(400).json({ ok: false, error: "启用管理员模式的监听对象须填写有效的 QQ 群号" });
+          }
+          if (aiRoom?.settings?.adminModeEnabled === true && groupCounts.get(validateGroupId(aiRoom.groupId)) > 1) {
+            return res.status(400).json({ ok: false, error: "启用管理员模式前，请为该监听对象设置独立的 QQ 群号" });
+          }
         }
         var seen = Object.create(null);
         var seenGroups = Object.create(null);
@@ -690,6 +832,11 @@ function createWebApp(napcatClient, opts) {
                   String(old.roomId || "") === String(clean.roomId || "") && String(old.groupId) === String(clean.groupId);
               });
               clean.settings = readRoomSettings(r.settings, previous && previous.settings);
+              if (previous && !includesRoomAdminSettings(r)) {
+                for (var key of ROOM_ADMIN_FIELDS) {
+                  if (Object.hasOwn(previous.settings || {}, key)) clean.settings[key] = previous.settings[key];
+                }
+              }
             }
             return clean;
           })
@@ -721,6 +868,8 @@ function createWebApp(napcatClient, opts) {
       if (typeof body.atAllLive === "boolean") config.atAllLive = body.atAllLive;
       if (typeof body.atAllOffline === "boolean") config.atAllOffline = body.atAllOffline;
       if (typeof body.enabled === "boolean") config.enabled = body.enabled;
+      if (typeof body.adminCommandsEnabled === "boolean") config.adminCommandsEnabled = body.adminCommandsEnabled;
+      if (typeof body.adminRebootEnabled === "boolean") config.adminRebootEnabled = body.adminRebootEnabled;
       if (typeof body.liveNotify === "boolean") config.liveNotify = body.liveNotify;
       if (typeof body.offlineNotify === "boolean") config.offlineNotify = body.offlineNotify;
       if (typeof body.aiEnabled === "boolean") config.aiEnabled = body.aiEnabled;
@@ -837,13 +986,13 @@ function createWebApp(napcatClient, opts) {
         config.offlineTemplate = body.offlineTemplate.slice(0, 5000);
       }
 
-      saveConfig(config);
+      saveConfig(config, { strict: replacingRooms || changesGlobalAdmin });
       if (credentialsChanged) biliAuth.noteConfigChange();
       // 配置变更后通知宿主（如重建动态定时器，使间隔修改即时生效）
       if (opts.onConfigChange && typeof opts.onConfigChange === "function") {
         opts.onConfigChange(config);
       }
-      res.json({ ok: true, config: { ...publicDanmuAiSettings(config), moderationEnabled: config.moderationEnabled, moderationOcrEnabled: config.moderationOcrEnabled, moderationOcrMinConfidence: config.moderationOcrMinConfidence, moderationAiFallbackEnabled: config.moderationAiFallbackEnabled, moderationBlockedWords: config.moderationBlockedWords, moderationWarningTemplate: config.moderationWarningTemplate, moderationWarningCooldownSec: config.moderationWarningCooldownSec, rooms: config.rooms.map(publicRoom), atAllLive: config.atAllLive, atAllOffline: config.atAllOffline, enabled: config.enabled, liveNotify: config.liveNotify !== false, offlineNotify: config.offlineNotify, aiEnabled: config.aiEnabled, aiAtReply: config.aiAtReply, aiPokeReply: config.aiPokeReply, aiRolePrompt: config.aiRolePrompt, aiCooldownSec: config.aiCooldownSec, todayMealEnabled: config.todayMealEnabled, todayMealCooldownSec: config.todayMealCooldownSec, todayMealTemplate: config.todayMealTemplate, todayMealMenus: config.todayMealMenus, todayMealArtStyles: TODAY_MEAL_ART_STYLES, todayDrinkEnabled: config.todayDrinkEnabled, todayDrinkCooldownSec: config.todayDrinkCooldownSec, todayDrinkTemplate: config.todayDrinkTemplate, todayDrinkMenus: config.todayDrinkMenus, todayDrinkArtStyles: TODAY_DRINK_ART_STYLES, followerChampagneEnabled: config.followerChampagneEnabled, followerChampagneStep: config.followerChampagneStep, followerChampagneTemplate: config.followerChampagneTemplate, followerMilestones: config.followerMilestones, followerMilestoneTemplate: config.followerMilestoneTemplate, followerBoardEnabled: config.followerBoardEnabled, followerBoardTemplate: config.followerBoardTemplate, followerBoardPositiveTemplate: config.followerBoardPositiveTemplate, followerBoardNegativeTemplate: config.followerBoardNegativeTemplate, guardMonitorEnabled: config.guardMonitorEnabled, guardMonitorTemplate: config.guardMonitorTemplate, liveReportEnabled: config.liveReportEnabled, liveReportTemplate: config.liveReportTemplate, liveReportOptions: config.liveReportOptions, aiRules: config.aiRules, aiStatusQueryEnabled: config.aiStatusQueryEnabled, aiDynamicQueryEnabled: config.aiDynamicQueryEnabled, aiVideoQueryEnabled: config.aiVideoQueryEnabled, aiLiveStatusTemplate: config.aiLiveStatusTemplate, aiDynamicTemplate: config.aiDynamicTemplate, checkInterval: config.checkInterval, aiProviderConfig: publicAiProviderConfig(config), dynamicNotify: config.dynamicNotify, videoNotify: config.videoNotify, showVideoDuration: config.showVideoDuration, showVideoDesc: config.showVideoDesc, showVideoCover: config.showVideoCover, videoCoverInline: config.videoCoverInline, showDynamicText: config.showDynamicText, showDynamicPic: config.showDynamicPic, dynamicPicInline: config.dynamicPicInline, dynamicCookieConfigured: !!config.dynamicCookie, dynamicIntervalSec: config.dynamicIntervalSec, messageTemplate: config.messageTemplate, offlineTemplate: config.offlineTemplate } });
+      res.json({ ok: true, config: { ...publicDanmuAiSettings(config), ...publicAdminSettings(config), moderationEnabled: config.moderationEnabled, moderationOcrEnabled: config.moderationOcrEnabled, moderationOcrMinConfidence: config.moderationOcrMinConfidence, moderationAiFallbackEnabled: config.moderationAiFallbackEnabled, moderationBlockedWords: config.moderationBlockedWords, moderationWarningTemplate: config.moderationWarningTemplate, moderationWarningCooldownSec: config.moderationWarningCooldownSec, rooms: config.rooms.map(publicRoom), atAllLive: config.atAllLive, atAllOffline: config.atAllOffline, enabled: config.enabled, liveNotify: config.liveNotify !== false, offlineNotify: config.offlineNotify, aiEnabled: config.aiEnabled, aiAtReply: config.aiAtReply, aiPokeReply: config.aiPokeReply, aiRolePrompt: config.aiRolePrompt, aiCooldownSec: config.aiCooldownSec, todayMealEnabled: config.todayMealEnabled, todayMealCooldownSec: config.todayMealCooldownSec, todayMealTemplate: config.todayMealTemplate, todayMealMenus: config.todayMealMenus, todayMealArtStyles: TODAY_MEAL_ART_STYLES, todayDrinkEnabled: config.todayDrinkEnabled, todayDrinkCooldownSec: config.todayDrinkCooldownSec, todayDrinkTemplate: config.todayDrinkTemplate, todayDrinkMenus: config.todayDrinkMenus, todayDrinkArtStyles: TODAY_DRINK_ART_STYLES, followerChampagneEnabled: config.followerChampagneEnabled, followerChampagneStep: config.followerChampagneStep, followerChampagneTemplate: config.followerChampagneTemplate, followerMilestones: config.followerMilestones, followerMilestoneTemplate: config.followerMilestoneTemplate, followerBoardEnabled: config.followerBoardEnabled, followerBoardTemplate: config.followerBoardTemplate, followerBoardPositiveTemplate: config.followerBoardPositiveTemplate, followerBoardNegativeTemplate: config.followerBoardNegativeTemplate, guardMonitorEnabled: config.guardMonitorEnabled, guardMonitorTemplate: config.guardMonitorTemplate, liveReportEnabled: config.liveReportEnabled, liveReportTemplate: config.liveReportTemplate, liveReportOptions: config.liveReportOptions, aiRules: config.aiRules, aiStatusQueryEnabled: config.aiStatusQueryEnabled, aiDynamicQueryEnabled: config.aiDynamicQueryEnabled, aiVideoQueryEnabled: config.aiVideoQueryEnabled, aiLiveStatusTemplate: config.aiLiveStatusTemplate, aiDynamicTemplate: config.aiDynamicTemplate, checkInterval: config.checkInterval, aiProviderConfig: publicAiProviderConfig(config), dynamicNotify: config.dynamicNotify, videoNotify: config.videoNotify, showVideoDuration: config.showVideoDuration, showVideoDesc: config.showVideoDesc, showVideoCover: config.showVideoCover, videoCoverInline: config.videoCoverInline, showDynamicText: config.showDynamicText, showDynamicPic: config.showDynamicPic, dynamicPicInline: config.dynamicPicInline, dynamicCookieConfigured: !!config.dynamicCookie, dynamicIntervalSec: config.dynamicIntervalSec, messageTemplate: config.messageTemplate, offlineTemplate: config.offlineTemplate } });
     } catch (e) {
       safeError(res, e);
     }
@@ -903,8 +1052,8 @@ function createWebApp(napcatClient, opts) {
   apiRouter.post("/rooms", async function (req, res) {
     try {
       var body = req.body || {};
-      var roomAiError = validateRoomAiSettings(body.settings);
-      if (roomAiError) return res.status(400).json({ ok: false, error: roomAiError });
+      var settingsError = validateRoomSettings(body.settings);
+      if (settingsError) return res.status(400).json({ ok: false, error: settingsError });
       var uid = String(body.uid || "").trim();
       var roomId = String(body.roomId || "").trim();
       if (!uid && !roomId) {
@@ -961,14 +1110,16 @@ function createWebApp(napcatClient, opts) {
       if (!room) {
         return res.status(400).json({ ok: false, error: "参数无效" });
       }
-      // await 网络校验期间其他请求可能已占用该群号；loadConfig 返回共享缓存对象，
-      // push 前同步复查即可闭合窗口（其间无 await，事件循环内原子）
-      if (config.rooms.some(function (r) { return String(r.groupId) === String(groupId); })) {
-        return res.status(400).json({ ok: false, error: "该QQ群号已存在" });
-      }
-      config.rooms.push(room);
-      saveConfig(config);
-      res.json({ ok: true, rooms: config.rooms.map(publicRoom) });
+      await withConfigLock(function () {
+        var latest = loadConfig();
+        if (latest.rooms.some(function (r) { return String(r.groupId) === String(groupId); })) {
+          return res.status(400).json({ ok: false, error: "该QQ群号已存在" });
+        }
+        if (latest.rooms.length >= 200) return res.status(400).json({ ok: false, error: "监听对象数已达上限" });
+        var next = { ...latest, rooms: [...latest.rooms, room] };
+        saveConfig(next, { strict: true });
+        res.json({ ok: true, rooms: next.rooms.map(publicRoom) });
+      });
     } catch (e) {
       safeError(res, e);
     }
@@ -983,13 +1134,17 @@ function createWebApp(napcatClient, opts) {
         if (!isFinite(idx) || idx < 0 || Math.floor(idx) !== idx) {
           return res.status(400).json({ ok: false, error: "无效的对象序号" });
         }
-        var config = loadConfig();
-        if (idx >= config.rooms.length) return res.status(404).json({ ok: false, error: "监听对象不存在" });
+        var stored = loadConfig();
+        var expectedRoom = req.body?.expectedRoom;
+        if (expectedRoom !== undefined && !matchesRoomSnapshot(stored.rooms[idx], expectedRoom)) return changedRoom(res);
+        if (idx >= stored.rooms.length) return res.status(404).json({ ok: false, error: "监听对象不存在" });
+        if (stored.rooms[idx].settings?.adminQQs && !hasRoomAdminSnapshot(expectedRoom)) return changedRoom(res);
+        var config = { ...stored, rooms: stored.rooms.slice(), runtime: structuredClone(stored.runtime) };
         var room = config.rooms[idx];
         config.rooms.splice(idx, 1);
         cleanupRoomRuntime(config, room);
+        saveConfig(config, { strict: true });
         if (room.roomId) _roomInfoCache.delete(room.roomId);
-        saveConfig(config);
         res.json({ ok: true, rooms: config.rooms.map(publicRoom) });
       } catch (e) {
         safeError(res, e);
@@ -1007,20 +1162,11 @@ function createWebApp(napcatClient, opts) {
       if (idx >= config.rooms.length) return res.status(404).json({ ok: false, error: "监听对象不存在" });
       var body = req.body || {};
       var room = config.rooms[idx];
-      var fields = ["uid", "roomId", "groupId", "name"];
       var original = {};
-      fields.forEach(function (key) { original[key] = String(room[key] || ""); });
-      function matchesSnapshot(current, snapshot) {
-        return current && snapshot && typeof snapshot === "object" && !Array.isArray(snapshot) && fields.every(function (key) {
-          return String(current[key] || "") === String(snapshot[key] || "");
-        });
-      }
-      function changedRoom() {
-        return res.status(409).json({ ok: false, code: "ROOM_CHANGED", error: "该监听对象已被修改或移除，请刷新列表后重新编辑" });
-      }
-      if (body.expectedRoom !== undefined && !matchesSnapshot(room, body.expectedRoom)) return changedRoom();
-      var roomAiError = validateRoomAiSettings(body.settings);
-      if (roomAiError) return res.status(400).json({ ok: false, error: roomAiError });
+      ROOM_IDENTITY_FIELDS.forEach(function (key) { original[key] = String(room[key] || ""); });
+      if (body.expectedRoom !== undefined && !matchesRoomSnapshot(room, body.expectedRoom)) return changedRoom(res);
+      var settingsError = validateRoomSettings(body.settings);
+      if (settingsError) return res.status(400).json({ ok: false, error: settingsError });
 
       // 在临时对象上完成全部校验；网络失败或群号冲突均不得改动共享配置缓存。
       var next = Object.assign({}, room);
@@ -1041,6 +1187,9 @@ function createWebApp(napcatClient, opts) {
         var gid = validateGroupId(body.groupId);
         if (!gid) return res.status(400).json({ ok: false, error: "QQ群号无效" });
         next.groupId = gid;
+      }
+      if (body.settings?.adminModeEnabled === true && !validateGroupId(next.groupId)) {
+        return res.status(400).json({ ok: false, error: "启用管理员模式的监听对象须填写有效的 QQ 群号" });
       }
       function groupTaken(rooms) {
         return rooms.some(function (other, i) { return i !== idx && String(other.groupId) === String(next.groupId); });
@@ -1084,23 +1233,35 @@ function createWebApp(napcatClient, opts) {
       await withConfigLock(function () {
         var latest = loadConfig();
         var current = latest.rooms[idx];
-        if (current !== room || !matchesSnapshot(current, original)) return changedRoom();
+        if (current !== room || !matchesRoomSnapshot(current, original)) return changedRoom(res);
         if (body.groupId !== undefined && groupTaken(latest.rooms)) {
           return res.status(400).json({ ok: false, error: "该QQ群号已被其他监听对象使用" });
         }
         // 基本信息编辑保留最新的独立设置和密钥，不覆盖校验期间保存的设置。
         next.settings = body.settings === undefined ? current.settings : readRoomSettings(body.settings, current.settings);
-        latest.rooms[idx] = next;
-        if (String(next.uid || "") !== original.uid || String(next.groupId || "") !== original.groupId) {
-          cleanupRoomRuntime(latest, room);
+        if (body.settings !== undefined && !hasRoomAdminSnapshot(body.expectedRoom)) {
+          if (includesRoomAdminSettings({ settings: body.settings })) return changedRoom(res);
+          // Older API clients can still update unrelated settings.
+          for (var key of ROOM_ADMIN_FIELDS) {
+            if (Object.hasOwn(current.settings || {}, key)) next.settings[key] = current.settings[key];
+          }
         }
+        if (next.settings?.adminModeEnabled === true && groupTaken(latest.rooms)) {
+          return res.status(400).json({ ok: false, error: "启用管理员模式前，请为该监听对象设置独立的 QQ 群号" });
+        }
+        var updated = { ...latest, rooms: latest.rooms.slice() };
+        updated.rooms[idx] = next;
+        if (String(next.uid || "") !== original.uid || String(next.groupId || "") !== original.groupId) {
+          updated.runtime = structuredClone(latest.runtime);
+          cleanupRoomRuntime(updated, room);
+        }
+        saveConfig(updated, { strict: true });
         if (next.uid !== room.uid || next.roomId !== room.roomId) {
           if (room.roomId) _roomInfoCache.delete(String(room.roomId));
           if (room.uid) _uidRoomInfoCache.delete(String(room.uid));
         }
-        saveConfig(latest);
-        if (opts.onConfigChange && typeof opts.onConfigChange === "function") opts.onConfigChange(latest);
-        res.json({ ok: true, room: publicRoom(next), rooms: latest.rooms.map(publicRoom) });
+        if (opts.onConfigChange && typeof opts.onConfigChange === "function") opts.onConfigChange(updated);
+        res.json({ ok: true, room: publicRoom(next), rooms: updated.rooms.map(publicRoom) });
       });
     } catch (e) {
       safeError(res, e);
@@ -1445,7 +1606,7 @@ function createWebApp(napcatClient, opts) {
       if (type === "dynamic") {
         var dynRes = await dynamicsMonitor.forwardLatestForRoom(room);
         if (!dynRes.ok) return res.json({ ok: false, error: dynRes.message || "动态转发失败" });
-        console.log("[WebUI] 手动转发最新动态: uid=" + (dynRes.uid || room.uid) + " 群" + room.groupId);
+        console.info("[WebUI] 手动转发最新动态: uid=" + (dynRes.uid || room.uid) + " 群" + room.groupId);
         return res.json({ ok: true, type: "dynamic", groupId: room.groupId, dynamic: dynRes.dynamic || null });
       }
 
@@ -1453,7 +1614,7 @@ function createWebApp(napcatClient, opts) {
       if (type === "video") {
         var videoRes = await dynamicsMonitor.forwardLatestVideoForRoom(room);
         if (!videoRes.ok) return res.json({ ok: false, error: videoRes.message || "投稿转发失败" });
-        console.log("[WebUI] 手动转发最新投稿: uid=" + (videoRes.uid || room.uid) + " 群" + room.groupId);
+        console.info("[WebUI] 手动转发最新投稿: uid=" + (videoRes.uid || room.uid) + " 群" + room.groupId);
         return res.json({ ok: true, type: "video", groupId: room.groupId, dynamic: videoRes.dynamic || null });
       }
 
@@ -1478,7 +1639,7 @@ function createWebApp(napcatClient, opts) {
           duration: duration
         }, roomSetting(room, "atAllOffline", config) === true);
         await napcatClient.sendGroupMsg(Number(room.groupId), msg);
-        console.log("[WebUI] 手动发送下播: uid=" + uid + " 群" + room.groupId);
+        console.info("[WebUI] 手动发送下播: uid=" + uid + " 群" + room.groupId);
         return res.json({ ok: true, type: "offline", groupId: room.groupId, title: prev.title || info.title });
       }
 
@@ -1492,7 +1653,7 @@ function createWebApp(napcatClient, opts) {
         name: await resolveStreamerName(room, config, info)
       }, roomSetting(room, "atAllLive", config) === true);
       await napcatClient.sendGroupMsg(Number(room.groupId), msgLive);
-      console.log("[WebUI] 手动发送开播: uid=" + uid + " 群" + room.groupId);
+      console.info("[WebUI] 手动发送开播: uid=" + uid + " 群" + room.groupId);
       res.json({ ok: true, type: "live", groupId: room.groupId, title: liveTitle });
     } catch (e) {
       safeError(res, e);

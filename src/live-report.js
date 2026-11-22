@@ -648,6 +648,8 @@ function createLiveReportModule(napcatClient, getConfig, hub) {
   var recorders = Object.create(null); // uid -> Recorder
   var finalizeTimers = Object.create(null); // uid -> timer
   var generating = Object.create(null); // uid -> Set<下播标记>（同场去重，新场可独立生成）
+  var activeFinalizations = new Set();
+  var deliveryGate = null;
   var faceFallbackPath = ""; // 默认头像（资源目录 face.png），懒加载
 
   // 某监听对象是否开启直播报告（对象个性化设置优先，缺省跟随全局）
@@ -1379,7 +1381,28 @@ function createLiveReportModule(napcatClient, getConfig, hub) {
   // ---- param 构建 / 报告生成 ----
 
   /** 生成报告并按对象开关逐群发送；成功后清理采集数据 */
-  async function finalizeAndSend(rec, expectedEndToken) {
+  function finalizeAndSend(rec, expectedEndToken) {
+    if (deliveryGate) return deliveryGate.then(function () { return finalizeAndSend(rec, expectedEndToken); });
+    var job = finalizeReport(rec, expectedEndToken);
+    activeFinalizations.add(job);
+    function clearJob() { activeFinalizations.delete(job); }
+    job.then(clearJob, clearJob);
+    return job;
+  }
+
+  async function drainForRestart(restart) {
+    var release;
+    deliveryGate = new Promise(function (resolve) { release = resolve; });
+    try {
+      await Promise.allSettled(Array.from(activeFinalizations));
+      return await restart();
+    } finally {
+      deliveryGate = null;
+      release();
+    }
+  }
+
+  async function finalizeReport(rec, expectedEndToken) {
     var uid = rec.state.uid;
     if (expectedEndToken && rec.endToken !== expectedEndToken) return;
     if (rec.state.live || !rec.state.endTs || (rec.state.finalized && !rec.state.reportPending)) return;
@@ -1481,7 +1504,7 @@ function createLiveReportModule(napcatClient, getConfig, hub) {
             duration: durationText
           }, base64);
           await napcatClient.sendGroupMsg(room.groupId, message);
-          console.log("[直播报告] 已发送直播报告到群 " + room.groupId);
+          console.info("[直播报告] 已发送直播报告到群 " + room.groupId);
         } catch (e) {
           console.error("[直播报告] 直播报告发送失败（群 " + room.groupId + "）：" +
             (e && e.message ? e.message : "未知错误"));
@@ -1738,6 +1761,7 @@ function createLiveReportModule(napcatClient, getConfig, hub) {
     getGuardCount: getGuardCount,
     fetchSnapshot: fetchSnapshot,
     buildParam: buildParam,
+    drainForRestart: drainForRestart,
     stop: stop,
     _recorders: recorders
   };

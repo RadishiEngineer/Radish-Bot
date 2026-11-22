@@ -23,6 +23,9 @@ const bilibiliPath = require.resolve("../src/bilibili");
 const realBilibili = require("../src/bilibili");
 var dynamicsByUid = {};
 var stubRoomInfo = {}; // roomId -> uid（场景注册）
+var roomResponse = {};
+var resolvedUids = {};
+var uidResponse = new Map();
 var bilibiliStub = Object.create(realBilibili);
 bilibiliStub.getUserDynamics = function (uid) {
   return Promise.resolve(dynamicsByUid[String(uid)] || []);
@@ -31,7 +34,7 @@ bilibiliStub.getBatchRoomInfo = function (rooms) {
   var m = new Map();
   (rooms || []).forEach(function (r) {
     var rid = String(r.roomId);
-    m.set(rid, {
+    m.set(rid, roomResponse[rid] || {
       uid: stubRoomInfo[rid] || "0",
       roomId: rid,
       liveStatus: 1,
@@ -43,8 +46,8 @@ bilibiliStub.getBatchRoomInfo = function (rooms) {
   });
   return Promise.resolve(m);
 };
-bilibiliStub.getBatchStatusByUids = function () { return Promise.resolve(new Map()); };
-bilibiliStub.resolveUidByRoomId = function () { return Promise.resolve(null); };
+bilibiliStub.getBatchStatusByUids = function () { return Promise.resolve(uidResponse); };
+bilibiliStub.resolveUidByRoomId = function (roomId) { return Promise.resolve(resolvedUids[roomId] || null); };
 require.cache[bilibiliPath] = { id: bilibiliPath, filename: bilibiliPath, loaded: true, exports: bilibiliStub };
 
 const { saveConfig, loadConfig, CONFIG_PATH } = require("../src/config");
@@ -181,6 +184,49 @@ var dynAv = { id: "9003", type: "DYNAMIC_TYPE_AV", text: "新视频标题", pic:
   assert.ok(notifiedMap && notifiedMap["401@9004"] === true, "__notified 标记必须落盘保留");
   assert.ok(diskFinal.runtime && diskFinal.runtime.dynamic && diskFinal.runtime.dynamic["401"] &&
     diskFinal.runtime.dynamic["401"].indexOf("9101") !== -1, "动态去重记录必须落盘保留");
+
+  // A failed lookup during the transition to UID keys must preserve the old
+  // room's live state and its record of a delivered live notification.
+  resolvedUids["8110"] = "891";
+  roomResponse["8110"] = { error: "模拟查询失败" };
+  saveConfig({
+    enabled: true,
+    offlineNotify: true,
+    rooms: [{ roomId: "8110", groupId: 9901, settings: {} }],
+    runtime: { status: { "8110": { liveStatus: 1, liveNotified: true, title: "上一场" } } }
+  });
+  var legacy = mockNapcat(0, 0);
+  assert.strictEqual((await checkLiveStatus(legacy)).errors, 1);
+  assert.strictEqual(loadConfig().runtime.status["8110"].liveStatus, 1);
+  assert.strictEqual(loadConfig().runtime.status.__checks["9901"].liveCheckFailed, true);
+  roomResponse["8110"] = { uid: "891", roomId: "8110", liveStatus: 0, title: "已下播" };
+  await checkLiveStatus(legacy);
+  await checkLiveStatus(legacy);
+  assert.strictEqual(legacy.liveSends().length, 1, "旧房间配置仍应收到下播通知");
+
+  stubRoomInfo["9810"] = "918";
+  roomResponse["9810"] = { uid: "918", roomId: "9810", liveStatus: 2 };
+  saveConfig({ enabled: true, liveNotify: false, rooms: [
+    { uid: "918", roomId: "9810", groupId: 9902, settings: {} },
+    { uid: "918", groupId: 9903, settings: {} }
+  ], runtime: {} });
+  await checkLiveStatus(null);
+  var sharedUidChecks = loadConfig().runtime.status.__checks;
+  assert.strictEqual(sharedUidChecks["9902"].liveCheckFailed, false);
+  assert.strictEqual(sharedUidChecks["9902"].liveStatus, 2);
+  assert.strictEqual(sharedUidChecks["9903"].liveCheckFailed, true);
+  assert.strictEqual(sharedUidChecks["9903"].liveStatus, undefined);
+
+  uidResponse.set("919", { uid: "919", roomId: "9811", liveStatus: 1 });
+  saveConfig({
+    enabled: true, liveNotify: true,
+    rooms: [{ uid: "919", groupId: 9904, settings: {} }],
+    runtime: { status: { "9811": { liveStatus: 1, liveNotified: true } } }
+  });
+  var uidOnly = mockNapcat(0, 0);
+  assert.strictEqual((await checkLiveStatus(uidOnly)).notified, 0, "补全房间号后须读到旧开播通知记录");
+  assert.strictEqual(loadConfig().runtime.status["9811"], undefined, "旧房间号键应迁移到 UID");
+  assert.strictEqual(loadConfig().runtime.status.__notified["919@9904"], true);
 
   console.log("dynamics-notifier regression tests passed");
   process.exit(0);

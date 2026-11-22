@@ -27,6 +27,7 @@
 - **直播间 AI 回复**：使用已登录的 B站账号参与弹幕闲聊，默认自由闲聊，无需 @ 或触发词；结合近期多人聊天、较早摘录和个人连续对话自然接话，记住已发送回复并抑制重复，也可选择沉默。支持独立模型、可选聊天风格、分房间上下文设置与冷却，默认关闭。见 [直播间 AI 回复说明](docs/danmu-ai.md)。
 - **Windows 本地语音测试**：独立的 CPU INT8 采集、转写和内存基准工具，支持本地媒体与指定 B站公共直播间。音频和转写在本机处理，默认报告只记录资源指标；当前版本提供命令行预览，尚未接入弹幕回复与 WebUI。安装、实测和运行命令见 [Windows 本地语音说明](docs/local-asr-windows.md)。
 - **自动群管理**：普通群消息文字或图片识别结果命中屏蔽词库后，自动撤回整条消息并 @ 发送者警告；服务器本地 OCR 优先识别，结果为空、低置信度或失败时使用该群 AI 托管配置的视觉模型和固定提示词兜底。支持全局与分群开关、词库、文案及警告冷却，独立于 AI 托管聊天。默认关闭，需管理员权限。详见 [群管理说明](docs/group-moderation.md) 与 [本地 OCR 安装](docs/local-ocr.md)。
+- **QQ 管理员模式**：在监听对象的个性化设置中指定管理员 QQ。管理员可在本群 @ Bot 查询状态、领取近 24 小时日志或重启 Bot。配置和指令见 [QQ 管理员模式](docs/admin-commands.md)。
 - **AI 多轮对话与主播识别**：支持引用原文、最近 6 轮问答与按群/成员隔离的 20 分钟短期记忆；主播身份只按可信平台发送者 QQ 匹配，可启用主播免 @ 回复。配置说明与身份提示词见 [AI 托管说明](docs/ai-hosting.md)。
 - **每对象独立 AI API**：进入监听对象的“设置 → AI 托管”，将“AI API 配置方式”切换为“使用该对象的独立 API”，单独设置服务商、模型、Base URL 和 API Key，或 Cloudflare Account ID / Token。保存后仅对该对象的通知群生效；未配置的对象跟随全局大模型配置。密钥留空保留已存值，可勾选清除；切回跟随全局并保存会移除独立 API 配置。远程服务需使用 HTTPS，本机服务支持 HTTP。
 - **今日三餐**：在已配置的通知群中 @ 机器人发送“今日早餐”“今日午餐”“今日晚餐”或“今日夜宵”，随机获得符合该餐次的推荐和同款原创配图；不依赖大模型或第三方图片素材。开关、冷却时间、回复模板和本地预设菜单均可全局设置或按监听对象单独覆盖；模板支持 `{{mealType}}` 和 `{{mealName}}`。WebUI 支持一键从内置近三个月公开来源抓取餐品，并按四个餐次去重合并到本地菜单。
@@ -139,7 +140,7 @@ NapCat 有两个不同的端口，不要混淆：
 
 #### 步骤 1：安装 Node.js
 
-本版本为 **1.1.2**，支持 **Node.js 22.x～24.x**（`engines.node: >=22 <25`），建议使用 24.x。Express 5 及原生依赖不再支持原说明中的 Node.js 16；请先升级运行环境。前往 [Node.js 官网](https://nodejs.org/) 安装支持范围内的版本。更新管理器和可选本地 OCR 使用 **Python 3.10～3.13**。
+本版本为 **1.2.0**，支持 **Node.js 22.x～24.x**（`engines.node: >=22 <25`），建议使用 24.x。Express 5 及原生依赖不再支持原说明中的 Node.js 16；请先升级运行环境。前往 [Node.js 官网](https://nodejs.org/) 安装支持范围内的版本。更新管理器和可选本地 OCR 使用 **Python 3.10～3.13**。
 
 在终端中验证：
 
@@ -185,7 +186,8 @@ WEB_HOST=127.0.0.1
 # WebUI/API 登录权限由生产站点统一校验，无需配置 WEBUI_TOKEN。
 # WebUI 仅允许绑定到回环地址；远程访问通过受控的 HTTPS 反向代理。
 
-# POST /onebot/event 无需 token；已有 ONEBOT_EVENT_TOKEN 会被忽略。
+# QQ 管理员模式使用独立的 NapCat HTTP 客户端 token（至少 16 个字符）。
+ONEBOT_EVENT_TOKEN=
 
 # ===== NapCat OneBot 配置 =====
 # NapCat OneBot HTTP 服务器地址
@@ -211,9 +213,9 @@ CHECK_INTERVAL=30000
 | `WEB_PORT` | 通常不用改 | 本机器人 WebUI 端口，默认 3001 |
 | `WEB_HOST` | 通常不用改 | 仅支持回环地址；远程管理请使用 HTTPS 反向代理 |
 | `WEBUI_TOKEN` | 无需配置 | 已移除独立 WebUI token 验证；原有值会被忽略，登录权限由生产站点统一校验 |
-| `ONEBOT_EVENT_TOKEN` | 无需配置 | 已移除事件 token 验证；已有值会被忽略 |
 | `NAPCAT_HTTP_URL` | **必须确认** | 必须指向 NapCat 的 HTTP 服务器端口（如 3000），不是 WebUI 端口 |
 | `NAPCAT_TOKEN` | **必须** | 至少 16 个字符；与 NapCat HTTP 服务器适配器的 token 一致 |
+| `ONEBOT_EVENT_TOKEN` | QQ 管理员模式需要 | 至少 16 个字符；与 NapCat HTTP 客户端的 token 一致 |
 | `CHECK_INTERVAL` | 通常不用改 | 轮询间隔（毫秒）；WebUI 保存的值优先，默认 30 秒 |
 
 
@@ -228,7 +230,7 @@ npm start
 或者直接运行：
 
 ```bash
-node src/index.js
+node scripts/start-bot.js
 ```
 
 启动后控制台会显示类似以下信息：
@@ -379,9 +381,9 @@ NapCat 有两种 HTTP 相关的网络适配器，务必区分：
 | 适配器类型 | 说明 | 本项目是否需要 |
 |------------|------|----------------|
 | **HTTP 服务器** | NapCat 提供 API 端点，供外部程序调用（如发送消息） | 需要 |
-| **HTTP 客户端** | NapCat 主动向你的服务器推送事件（@ / 戳一戳 AI 回复） | 启用 AI 托管时需要 |
+| **HTTP 客户端** | NapCat 主动向 Bot 上报 QQ 事件 | AI 托管、群管理和管理员指令需要 |
 
-配置 HTTP 客户端时，将上报地址设为 `http://127.0.0.1:3001/onebot/event`，其 `token` 可以留空。该回调接受无需认证的事件请求。
+配置 HTTP 客户端时，将上报地址设为 `http://127.0.0.1:3001/onebot/event`，消息格式选择数组。管理员指令要求上报签名有效，请将客户端 `token` 和 Bot 的 `ONEBOT_EVENT_TOKEN` 设为同一个随机值。普通群消息仍兼容无签名上报。详见 [QQ 管理员模式](docs/admin-commands.md)。
 
 > NapCat 官方文档：https://napneko.github.io/guide/napcat
 
@@ -459,7 +461,7 @@ NapCat 的 HTTP 服务器适配器 token 与 `.env` 的 `NAPCAT_TOKEN` 不匹配
 - WebUI 不会向浏览器返回原始 API Key、Token 或 B站 Cookie；保存凭据后页面仅显示已配置状态，留空会保留已有凭据。
 - @全体成员需要机器人为群管理员或群主，否则 @全体成员无效
 - 机器人启动后，配置数据存储在 `data/config.json`，可手动备份
-- 如需停止机器人，在终端按 `Ctrl+C` 即可
+- 使用 `npm start` 或 `node scripts/start-bot.js` 时，在原终端按 `Ctrl+C` 即可停止 Bot，包括通过 QQ 重启之后
 - 如果修改了 `.env` 文件，需要重启本程序才能生效
 - 如果修改了 NapCat 配置文件，需要重启 NapCat 才能生效
 

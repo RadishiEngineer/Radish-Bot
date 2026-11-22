@@ -218,6 +218,13 @@ class NapCatClient {
     return this._request("send_group_msg", { group_id: gid, message: message });
   }
 
+  sendPrivateMsg(userId, message) {
+    if (!/^[1-9]\d{4,10}$/.test(String(userId)) || !Array.isArray(message)) {
+      return Promise.reject(new Error("无效的私聊消息参数"));
+    }
+    return this._request("send_private_msg", { user_id: Number(userId), message: message });
+  }
+
   getGroupList() {
     return this._request("get_group_list", {});
   }

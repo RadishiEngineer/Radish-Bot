@@ -180,7 +180,7 @@ async function runFollowerCheck(napcatClient, overrideConfig, nowOverride) {
           });
           state.lastChampagneFans = fans;
           notified++;
-          console.log("[Followers] " + (room.name ? "「" + room.name + "」" : "") + "(UID " + uid +
+          console.info("[Followers] " + (room.name ? "「" + room.name + "」" : "") + "(UID " + uid +
             ") 涨粉庆祝已发送到群 " + room.groupId + "：当前 " + fans + " 人，较上次庆祝 +" + (fans - champagneBase));
         } catch (e) { errors++; console.error("[Followers] 涨粉香槟发送失败: " + (e && e.message ? e.message : "未知错误")); }
       }
@@ -203,7 +203,7 @@ async function runFollowerCheck(napcatClient, overrideConfig, nowOverride) {
           });
           sent.push(milestone);
           notified++;
-          console.log("[Followers] " + (room.name ? "「" + room.name + "」" : "") + "(UID " + uid +
+          console.info("[Followers] " + (room.name ? "「" + room.name + "」" : "") + "(UID " + uid +
             ") 达成粉丝里程碑 " + milestone + "，已发送到群 " + room.groupId + "（当前 " + fans + " 人）");
         } catch (e2) { errors++; milestoneFailed = true; console.error("[Followers] 粉丝里程碑发送失败: " + (e2 && e2.message ? e2.message : "未知错误")); }
       }
@@ -253,7 +253,7 @@ async function runFollowerCheck(napcatClient, overrideConfig, nowOverride) {
         state.weeklyBaseAt = now.getTime();
         if (state.sawLiveOnSunday === state.weeklySentWeek) delete state.sawLiveOnSunday;
         notified++;
-        console.log("[Followers] " + (room.name ? "「" + room.name + "」" : "") + "(UID " + uid +
+        console.info("[Followers] " + (room.name ? "「" + room.name + "」" : "") + "(UID " + uid +
           ") 周粉丝动态板已发送到群 " + room.groupId + "（本周 " + (change >= 0 ? "+" : "") + change + " 人）");
       } catch (e3) { errors++; console.error("[Followers] 粉丝动态板发送失败: " + (e3 && e3.message ? e3.message : "未知错误")); }
     }

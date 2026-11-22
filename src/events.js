@@ -18,6 +18,7 @@ const { isSpecialMealAccount, getSpecialMealChoices, SPECIAL_REPLY_TEMPLATE } = 
 const { DRINKS, isTodayDrinkCommand, getTodayDrinkReply } = require("./today-drinks");
 const { qqId, messageId, senderIdentity, messageText, buildUserContent, createConversationStore } = require("./ai-conversation");
 const { createModerator } = require("./moderation");
+const { isRoomAdmin, parseAdminCommand } = require("./admin-commands");
 
 function normalizeText(value) {
   return String(value || "")
@@ -281,7 +282,7 @@ function getMonitoringReply(text, room, config, dynamicsMonitor) {
   });
 }
 
-function createEventHandler(napcatClient, getConfig, dynamicsMonitor, saveRuntimeConfig) {
+function createEventHandler(napcatClient, getConfig, dynamicsMonitor, saveRuntimeConfig, adminCommands) {
   var selfId = null;
   var selfIdPromise = null;
   var conversations = createConversationStore({ statePath: process.env.STREAM_ROBOT_AI_CONTEXT_PERSIST === "0" ? null :
@@ -367,8 +368,8 @@ function createEventHandler(napcatClient, getConfig, dynamicsMonitor, saveRuntim
   }
 
   // 获取机器人自身 QQ 号（懒加载 + 缓存）
-  function getSelfId() {
-    if (selfId) return Promise.resolve(selfId);
+  function getSelfId(fresh) {
+    if (selfId && !fresh) return Promise.resolve(selfId);
     if (selfIdPromise) return selfIdPromise;
     selfIdPromise = napcatClient.getLoginInfo()
       .then(function (info) {
@@ -510,6 +511,13 @@ function createEventHandler(napcatClient, getConfig, dynamicsMonitor, saveRuntim
           if (qqId(payload.user_id) === sid) return;
           var msg = payload.message;
           if (!Array.isArray(msg)) return;
+          // Login lookup can outlive a WebUI save. Refresh before any runtime
+          // mutation so a synchronous draw cannot write an older permission list.
+          config = getConfig();
+          room = findRoomByGroup(config, gid);
+          if (!room) return;
+          cooldownSec = roomSetting(room, "aiCooldownSec", config);
+          atReplyText = roomSetting(room, "aiAtReply", config);
           var aiEnabled = roomSetting(room, "aiEnabled", config) === true;
           var anchorQQ = roomSetting(room, "aiAnchorQQ", config) || "";
           var identity = senderIdentity(payload, anchorQQ);
@@ -653,13 +661,37 @@ function createEventHandler(napcatClient, getConfig, dynamicsMonitor, saveRuntim
     return task;
   }
 
-  function handle(payload) {
+  async function handle(payload, authenticated) {
     if (!payload || payload.post_type !== "message" || payload.message_type !== "group") return processEvent(payload);
     var config = getConfig();
     var room = findRoomByGroup(config, payload.group_id);
-    if (!room) return Promise.resolve();
+    if (!room) return;
+    var command = adminCommands && room.settings?.adminModeEnabled === true && parseAdminCommand(payload.message);
+    var reserved = false;
+    if (command && payload.message.some(function (segment) { return segment.type === "at"; })) {
+      var reportedId = qqId(payload.self_id);
+      var verifyLogin = authenticated === true && config.adminCommandsEnabled !== false && !!reportedId &&
+        isRoomAdmin(room, qqId(payload.user_id)) && payload.message.some(function (segment) {
+          return segment.type === "at" && qqId(segment.data?.qq) === reportedId;
+        });
+      var sid = await getSelfId(verifyLogin);
+      config = getConfig();
+      room = findRoomByGroup(config, payload.group_id);
+      if (!room) return;
+      reserved = room.settings?.adminModeEnabled === true && !!sid && payload.message.some(function (segment) {
+        return segment.type === "at" && qqId(segment.data?.qq) === sid;
+      });
+      var uniqueGroup = reserved && !config.rooms.some(function (other) {
+        return other !== room && String(other.groupId) === String(room.groupId);
+      });
+      if (uniqueGroup && verifyLogin && await adminCommands.handle({ payload: payload, command: command,
+        selfId: sid, config: config, room: room, authenticated: true })) return;
+    }
     if (conversations.duplicate(payload.group_id, payload.message_id)) return Promise.resolve();
-    if (roomSetting(room, "moderationEnabled", config) !== true) return enqueueReply(payload);
+    if (roomSetting(room, "moderationEnabled", config) !== true) {
+      if (!reserved) return enqueueReply(payload);
+      return;
+    }
     // 群管理在 AI 的串行队列之外执行，慢速模型回复或队列满不会延误文字撤回。
     return getSelfId().then(function (sid) {
       if (!sid || qqId(payload.user_id) === sid) return;
@@ -670,7 +702,7 @@ function createEventHandler(napcatClient, getConfig, dynamicsMonitor, saveRuntim
       settings.aiProviderConfig = room.settings && room.settings.aiProviderConfig;
       settings.globalAiProviderConfig = config.aiProviderConfig;
       return moderator.check(payload, settings).then(function (handled) {
-        if (!handled) return enqueueReply(payload);
+        if (!handled && !reserved) return enqueueReply(payload);
       });
     });
   }
