@@ -34,6 +34,9 @@ function verifyBrowser() {
   assert.equal(img.src, firstRequest + "&retry=1");
   img.onerror();
   assert.equal(img.src, placeholder);
+  timers.shift()();
+  assert.equal(img.src, firstRequest + "&retry=2");
+  img.onerror();
   context.updateRoomAvatar(img, face);
   assert.equal(img.src, firstRequest, "The next status refresh can try again");
   img.onerror();
@@ -41,6 +44,97 @@ function verifyBrowser() {
   const newRequest = img.src;
   timers.shift()();
   assert.equal(img.src, newRequest, "An old retry must not replace the new image");
+  img.onload();
+  context.updateRoomAvatar(img, face);
+  img.onerror();
+  assert.equal(img.src, newRequest, "A failed avatar update should fall back to the last loaded image");
+  timers.shift()();
+  img.onerror();
+  timers.shift()();
+  img.onerror();
+  assert.equal(img.src, newRequest, "Keep the last loaded image after all retries fail");
+}
+
+async function verifyListRefresh() {
+  const source = fs.readFileSync(path.join(__dirname, "../public/app.js"), "utf8");
+  const first = { uid: "123", roomId: "1230", groupId: 21001 };
+  const second = { uid: "456", roomId: "4560", groupId: 21002 };
+  const items = [];
+  const count = {};
+  const timers = new Map();
+  let timerId = 0;
+  let getStatuses;
+  const list = {
+    get firstChild() { return items[0]; },
+    querySelectorAll: () => items.map(item => item.avatar),
+    appendChild: item => items.push(item),
+    removeChild: () => items.shift()
+  };
+  const context = vm.createContext({
+    currentConfig: { rooms: [first, second] },
+    document: {
+      getElementById: id => id === "rooms-list" ? list : count,
+      querySelector: selector => selector.includes(":not(")
+        ? items.find(item => !item.avatar.dataset.avatarUrl)
+        : items[Number(selector.match(/data-idx="(\d+)"/)[1])]
+    },
+    updatePreviewRoomSelect() {},
+    updatePreviewOfflineRoomSelect() {},
+    updatePreviewDynamicRoomSelect() {},
+    updateReportPreviewRoomSelect() {},
+    createRoomItem(room, index, key, avatar = { dataset: { roomAvatarKey: key } }) {
+      const elements = { "[data-avatar]": avatar, "[data-livetag]": {}, "[data-title]": {} };
+      return { avatar, querySelector: selector => elements[selector] };
+    },
+    updateRoomAvatar(img, url) { if (url) img.dataset.avatarUrl = url; },
+    LIVE_STATUS_MAP: {},
+    api: async () => ({ ok: true, rooms: await getStatuses() }),
+    setTimeout(fn, delay) { timers.set(++timerId, { fn, delay }); return timerId; },
+    clearTimeout(id) { timers.delete(id); }
+  });
+  const renderStart = source.indexOf("var roomStatusGen =");
+  vm.runInContext(source.slice(renderStart, source.indexOf("function createRoomItem(", renderStart)), context);
+  const refreshStart = source.indexOf("async function fetchRoomStatuses(");
+  vm.runInContext(source.slice(refreshStart, source.indexOf("function formatLivePopularity(", refreshStart)), context);
+
+  context.renderRooms([first, second]);
+  const secondAvatar = items[1].avatar;
+  getStatuses = () => [{ ...first, face }, second];
+  await context.fetchRoomStatuses(0);
+  const [retry] = timers.values();
+  assert.equal(retry.delay, 11000);
+  getStatuses = () => [{ ...first, face }, { ...second, face: updatedFace }];
+  retry.fn();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(secondAvatar.dataset.avatarUrl, updatedFace, "Missing metadata should recover automatically");
+  assert.equal(timers.size, 0, "Successful lookups should stop retries");
+
+  let finishOldRequest;
+  getStatuses = () => new Promise(resolve => { finishOldRequest = resolve; });
+  const pending = context.fetchRoomStatuses(0);
+  context.currentConfig.rooms = [second];
+  context.renderRooms([second]);
+  assert.equal(items[0].avatar, secondAvatar, "Deleting another row must preserve the loaded image");
+  finishOldRequest([{ ...first, face }, second]);
+  assert.equal(await pending, false);
+  assert.equal(secondAvatar.dataset.avatarUrl, updatedFace);
+
+  const replacement = { ...second, uid: "789", roomId: "7890" };
+  context.currentConfig.rooms = [replacement];
+  context.renderRooms([replacement]);
+  assert.notEqual(items[0].avatar, secondAvatar, "An edited streamer must get its own image");
+  getStatuses = () => [{ ...second, face: updatedFace }];
+  await context.fetchRoomStatuses(0);
+  assert.equal(items[0].avatar.dataset.avatarUrl, undefined, "Mismatched status must not set the image");
+  await context.fetchRoomStatuses(2);
+  assert.equal(timers.size, 0, "Stop retrying when the retry allowance is used up");
+
+  const legacy = { roomId: second.roomId };
+  context.currentConfig.rooms = [legacy];
+  context.renderRooms([legacy]);
+  getStatuses = () => [{ ...legacy, uid: second.uid, face: updatedFace }];
+  await context.fetchRoomStatuses(0);
+  assert.equal(items[0].avatar.dataset.avatarUrl, updatedFace, "A legacy room can get an avatar after UID backfill");
 }
 
 async function verifyRoutes() {
@@ -136,7 +230,7 @@ async function verifyRoutes() {
   }
 }
 
-Promise.resolve().then(verifyBrowser).then(verifyRoutes).then(() => {
+Promise.resolve().then(verifyBrowser).then(verifyListRefresh).then(verifyRoutes).then(() => {
   console.log("room-avatar.test.js passed");
   process.exit(0);
 }).catch(error => { console.error(error); process.exit(1); });

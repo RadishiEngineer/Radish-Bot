@@ -565,8 +565,7 @@ document.getElementById("btn-save-moderation").addEventListener("click", async f
 // ===== 初始化 =====
 async function init() {
   await loadConfig();
-  await checkNapcatStatus();
-  await refreshRoomStatuses();
+  await Promise.all([checkNapcatStatus(), refreshRoomStatuses()]);
 }
 
 // ===== 加载配置 =====
@@ -774,14 +773,28 @@ async function checkNapcatStatus() {
 }
 
 // ===== 渲染监听对象列表 =====
+var roomStatusGen = 0;
+var roomAvatarStatusRetryDelays = [11000, 25000];
+var roomAvatarStatusRetryTimer;
+
+function invalidateRoomStatuses() {
+  clearTimeout(roomAvatarStatusRetryTimer);
+  return ++roomStatusGen;
+}
+
 function renderRooms(rooms) {
   rooms = Array.isArray(rooms) ? rooms : [];
+  invalidateRoomStatuses();
   var list = document.getElementById("rooms-list");
   var count = document.getElementById("room-count");
   count.textContent = rooms.length;
   var headingCount = document.getElementById("rooms-heading-count");
   if (headingCount) headingCount.textContent = rooms.length;
 
+  var avatars = new Map();
+  list.querySelectorAll("[data-room-avatar-key]").forEach(function (img) {
+    avatars.set(img.dataset.roomAvatarKey, img);
+  });
   while (list.firstChild) list.removeChild(list.firstChild);
 
   updatePreviewRoomSelect(rooms);
@@ -798,21 +811,27 @@ function renderRooms(rooms) {
   }
 
   for (var i = 0; i < rooms.length; i++) {
-    list.appendChild(createRoomItem(rooms[i], i));
+    var room = rooms[i];
+    var avatarKey = JSON.stringify([String(room.groupId || ""), String(room.uid || ""), String(room.roomId || "")]);
+    list.appendChild(createRoomItem(room, i, avatarKey, avatars.get(avatarKey)));
+    avatars.delete(avatarKey);
   }
 }
 
 // 安全地创建单个监听对象列表项
-function createRoomItem(room, idx) {
+function createRoomItem(room, idx, avatarKey, img) {
   var item = document.createElement("div");
   item.className = "room-item";
   item.setAttribute("data-idx", String(idx));
 
   // 头像
-  var img = document.createElement("img");
-  img.className = "room-avatar";
-  img.setAttribute("data-avatar", "");
-  initRoomAvatar(img);
+  if (!img) {
+    img = document.createElement("img");
+    img.className = "room-avatar";
+    img.setAttribute("data-avatar", "");
+    img.dataset.roomAvatarKey = avatarKey;
+    initRoomAvatar(img);
+  }
   item.appendChild(img);
 
   // 信息
@@ -1233,6 +1252,7 @@ async function resetRoomTemplates(idx) {
     renderRooms(result.rooms);
     openRoomSettings(idx);
     showToast("已恢复开播、下播模板为全站默认", "success");
+    refreshRoomStatuses();
   } catch (e) {
     showToast("恢复失败: " + e.message, "error");
   }
@@ -2146,36 +2166,51 @@ function updateRoomAvatar(img, url) {
   var request = {};
   img.avatarRequest = request;
 
-  function load(retried) {
-    img.onerror = function () {
+  var retryDelays = [600, 3000];
+  function load(attempt) {
+    var imageSrc = attempt ? src + "&retry=" + attempt : src;
+    img.onload = function () {
+      img.avatarLoadedSrc = imageSrc;
+      img.onload = null;
       img.onerror = null;
-      img.src = robotUrl("/avatar-placeholder.svg");
-      if (retried) {
+    };
+    img.onerror = function () {
+      img.onload = null;
+      img.onerror = null;
+      img.src = img.avatarLoadedSrc || robotUrl("/avatar-placeholder.svg");
+      if (attempt >= retryDelays.length) {
         delete img.dataset.avatarUrl;
         return;
       }
       setTimeout(function () {
-        if (img.avatarRequest === request && img.isConnected) load(true);
-      }, 600);
+        if (img.avatarRequest === request && img.isConnected) load(attempt + 1);
+      }, retryDelays[attempt]);
     };
-    img.src = retried ? src + "&retry=1" : src;
+    img.src = imageSrc;
   }
 
-  load(false);
+  load(0);
 }
 
 // ===== 刷新状态 =====
-// 请求代次守卫：请求在途期间监听对象列表可能被增删（下标整体位移），
-// 返回时按数组下标回写会把状态写到错误的主播行；过期响应直接丢弃
-var roomStatusGen = 0;
 async function refreshRoomStatuses() {
-  var gen = ++roomStatusGen;
+  if (await fetchRoomStatuses(0)) await refreshOverviewLiveRooms();
+}
+
+async function fetchRoomStatuses(attempt) {
+  var gen = invalidateRoomStatuses();
   try {
     var result = await api("/api/rooms/status");
-    if (!result.ok || gen !== roomStatusGen) return;
-    for (var i = 0; i < result.rooms.length; i++) {
-      var room = result.rooms[i];
-      var item = document.querySelector('[data-idx="' + i + '"]');
+    if (gen !== roomStatusGen) return false;
+    var statuses = result.ok ? result.rooms : [];
+    for (var i = 0; i < statuses.length; i++) {
+      var room = statuses[i];
+      var configured = currentConfig.rooms[i];
+      // 旧配置可能只有 UID 或房间号，服务端可在查询过程中补齐另一项。
+      if (!configured || String(configured.groupId || "") !== String(room.groupId || "") ||
+          (configured.uid && String(configured.uid) !== String(room.uid)) ||
+          (configured.roomId && String(configured.roomId) !== String(room.roomId))) continue;
+      var item = document.querySelector('#rooms-list [data-idx="' + i + '"]');
       if (!item) continue;
 
       var tag = item.querySelector("[data-livetag]");
@@ -2200,7 +2235,14 @@ async function refreshRoomStatuses() {
   } catch (e) {
     console.error("刷新状态失败:", e);
   }
-  await refreshOverviewLiveRooms();
+  // 资料查询失败时服务端会短暂缓存结果，等冷却结束后再补查。
+  if (gen === roomStatusGen && attempt < roomAvatarStatusRetryDelays.length &&
+      document.querySelector("#rooms-list [data-avatar]:not([data-avatar-url])")) {
+    roomAvatarStatusRetryTimer = setTimeout(function () {
+      if (gen === roomStatusGen) fetchRoomStatuses(attempt + 1);
+    }, roomAvatarStatusRetryDelays[attempt]);
+  }
+  return gen === roomStatusGen;
 }
 
 function formatLivePopularity(value) {
@@ -2322,10 +2364,8 @@ async function saveEditedRoom() {
 
   setRoomEditError("");
   setRoomEditSaving(true);
-  ++roomStatusGen;
   try {
     var result = await api("/api/rooms/" + edit.index, "PUT", payload);
-    ++roomStatusGen;
     currentConfig.rooms = result.rooms;
     renderRooms(result.rooms);
     setRoomEditSaving(false);
@@ -2391,6 +2431,7 @@ async function deleteRoom(idx) {
     showToast("已删除", "success");
     currentConfig.rooms = result.rooms;
     renderRooms(result.rooms);
+    refreshRoomStatuses();
   } catch (e) {
     showToast("删除失败: " + e.message, "error");
   }
