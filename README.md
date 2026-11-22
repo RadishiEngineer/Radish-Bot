@@ -139,7 +139,7 @@ NapCat 有两个不同的端口，不要混淆：
 
 #### 步骤 1：安装 Node.js
 
-本版本为 **1.1.0**，支持 **Node.js 22.x～24.x**（`engines.node: >=22 <25`），建议使用 24.x。Express 5 及原生依赖不再支持原说明中的 Node.js 16；请先升级运行环境。前往 [Node.js 官网](https://nodejs.org/) 安装支持范围内的版本。更新管理器和可选本地 OCR 使用 **Python 3.10～3.13**。
+本版本为 **1.1.2**，支持 **Node.js 22.x～24.x**（`engines.node: >=22 <25`），建议使用 24.x。Express 5 及原生依赖不再支持原说明中的 Node.js 16；请先升级运行环境。前往 [Node.js 官网](https://nodejs.org/) 安装支持范围内的版本。更新管理器和可选本地 OCR 使用 **Python 3.10～3.13**。
 
 在终端中验证：
 
