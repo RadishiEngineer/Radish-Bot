@@ -133,6 +133,7 @@ var defaultTemplate = "";
 var defaultOfflineTemplate = "";
 var pendingMessageAction = { idx: null, mode: "preview" };
 var activeRoomSettingsIndex = null;
+var activeRoomSettingsSnapshot = null;
 var activeRoomSettingsRows = [];
 var activeRoomEdit = null;
 var globalDanmuAiProviderEditor = null;
@@ -189,6 +190,14 @@ function roomBasicInfoSnapshot(room) {
   ["uid", "roomId", "groupId", "name"].forEach(function (key) {
     snapshot[key] = room[key] === undefined || room[key] === null ? "" : String(room[key]);
   });
+  return snapshot;
+}
+
+function roomSettingsSnapshot(room) {
+  var snapshot = roomBasicInfoSnapshot(room);
+  snapshot.adminModeEnabled = room.settings?.adminModeEnabled === true;
+  snapshot.adminLogsEnabled = room.settings?.adminLogsEnabled !== false;
+  snapshot.adminQQs = room.settings?.adminQQs || "";
   return snapshot;
 }
 
@@ -444,6 +453,9 @@ var ROOM_SETTING_FIELDS = [
   { key: "todayMealTemplate", label: "今日三餐回复模板", type: "textarea", group: "今日三餐" },
   { key: "todayMealMenus", label: "今日三餐本地预设菜单", type: "todayMealMenus", group: "今日三餐" },
   { key: "moderationEnabled", label: "启用自动群管理", type: "bool", group: "自动群管理" },
+  { key: "adminModeEnabled", label: "启用管理员模式", type: "bool", group: "管理员模式" },
+  { key: "adminLogsEnabled", label: "允许查询整个 Bot 的日志", type: "bool", group: "管理员模式" },
+  { key: "adminQQs", label: "管理员 QQ", type: "textarea", group: "管理员模式" },
   { key: "moderationOcrEnabled", label: "识别图片中的文字", type: "bool", group: "自动群管理" },
   { key: "moderationOcrMinConfidence", label: "OCR 置信度阈值（0～1）", type: "number", group: "自动群管理" },
   { key: "moderationAiFallbackEnabled", label: "OCR 识别不可靠时使用 AI 识图", type: "bool", group: "自动群管理" },
@@ -568,6 +580,36 @@ async function init() {
   await Promise.all([checkNapcatStatus(), refreshRoomStatuses()]);
 }
 
+var adminSettingsSnapshot;
+function renderAdminCommandSettings(config) {
+  var authStatus = document.getElementById("admin-event-auth-status");
+  if (!authStatus) return;
+  document.getElementById("toggle-admin-commands").checked = config.adminCommandsEnabled !== false;
+  document.getElementById("toggle-admin-reboot").checked = config.adminRebootEnabled !== false;
+  adminSettingsSnapshot = {
+    adminCommandsEnabled: config.adminCommandsEnabled !== false,
+    adminRebootEnabled: config.adminRebootEnabled !== false
+  };
+  authStatus.textContent = config.adminEventAuthConfigured
+    ? "Bot 已配置事件令牌。请在 NapCat HTTP 客户端使用相同的 token。"
+    : "请设置 ONEBOT_EVENT_TOKEN，并在 NapCat HTTP 客户端填写相同的 token，保存后重启 Bot。";
+}
+
+document.getElementById("btn-save-admin-commands")?.addEventListener("click", async function () {
+  try {
+    var result = await api("/api/config", "POST", {
+      adminCommandsEnabled: document.getElementById("toggle-admin-commands").checked,
+      adminRebootEnabled: document.getElementById("toggle-admin-reboot").checked,
+      expectedAdminSettings: adminSettingsSnapshot
+    });
+    Object.assign(currentConfig, result.config);
+    renderAdminCommandSettings(currentConfig);
+    showToast("管理员指令设置已保存", "success");
+  } catch (e) {
+    showToast("保存失败: " + e.message, "error");
+  }
+});
+
 // ===== 加载配置 =====
 async function loadConfig() {
   try {
@@ -616,6 +658,7 @@ async function loadConfig() {
     if (todayDrinkCooldownInput) todayDrinkCooldownInput.value = config.todayDrinkCooldownSec !== undefined ? config.todayDrinkCooldownSec : 3;
     if (todayDrinkTemplateInput) todayDrinkTemplateInput.value = config.todayDrinkTemplate || "";
     renderModerationSettings(config);
+    renderAdminCommandSettings(config);
     var todayDrinkMenuEditor = document.getElementById("today-drink-menu-editor");
     if (todayDrinkMenuEditor) renderTodayDrinkMenuEditor(config.todayDrinkMenus || [], todayDrinkMenuEditor);
     // ===== 上舰监控 / 直播报告 =====
@@ -943,6 +986,7 @@ function openRoomSettings(idx) {
   var room = currentConfig.rooms[idx];
   if (!room) return;
   activeRoomSettingsIndex = idx;
+  activeRoomSettingsSnapshot = roomSettingsSnapshot(room);
   var body = document.getElementById("room-settings-body");
   while (body.firstChild) body.removeChild(body.firstChild);
   document.getElementById("room-settings-title").textContent = "个性化设置 — " + roomDisplayName(room);
@@ -953,6 +997,7 @@ function openRoomSettings(idx) {
 
 function returnToRooms() {
   activeRoomSettingsIndex = null;
+  activeRoomSettingsSnapshot = null;
   activeRoomSettingsRows = [];
   switchView("rooms");
 }
@@ -1065,7 +1110,9 @@ function buildLegacySettingsPanel(room, idx) {
   var btnRow = document.createElement("div");
   btnRow.className = "room-settings-actions";
 
-  var saveBtn = createIconButton("send", "保存个性化设置", function () { saveRoomSettings(idx, fieldRows); }, "btn btn-primary", "保存该对象的个性化设置");
+  var saveBtn = createIconButton("send", "保存个性化设置", function () {
+    saveRoomSettings(idx, fieldRows, roomSettingsSnapshot(room));
+  }, "btn btn-primary", "保存该对象的个性化设置");
   btnRow.appendChild(saveBtn);
   panel.appendChild(btnRow);
 
@@ -1247,7 +1294,7 @@ async function resetRoomTemplates(idx) {
     }
   }
   try {
-    var result = await api("/api/rooms/" + idx, "PUT", { settings: settings });
+    var result = await api("/api/rooms/" + idx, "PUT", { settings: settings, expectedRoom: activeRoomSettingsSnapshot });
     currentConfig.rooms = result.rooms;
     renderRooms(result.rooms);
     openRoomSettings(idx);
@@ -1269,6 +1316,9 @@ function buildSettingsPanel(room, idx) {
 
   var settings = room.settings || {};
   var fieldRows = [];
+  var snapshot = roomSettingsSnapshot(room);
+
+  function saveSettings() { saveRoomSettings(idx, fieldRows, snapshot); }
 
   function fieldFor(key) {
     for (var i = 0; i < ROOM_SETTING_FIELDS.length; i++) {
@@ -1279,6 +1329,7 @@ function buildSettingsPanel(room, idx) {
 
   function valueFor(field) {
     if (Object.prototype.hasOwnProperty.call(settings, field.key)) return settings[field.key];
+    if (field.key === "adminLogsEnabled") return true;
     if (currentConfig[field.key] !== undefined) return currentConfig[field.key];
     return DANMU_AI_DEFAULTS[field.key];
   }
@@ -1355,6 +1406,7 @@ function buildSettingsPanel(room, idx) {
     ctl.setAttribute("data-field", key);
     ctl.placeholder = placeholder || "";
     if (key === "aiAnchorQQ") { ctl.rows = 3; ctl.maxLength = 1000; }
+    if (key === "adminQQs") { ctl.rows = 3; ctl.maxLength = 1000; }
     if (key === "aiRolePrompt" || key === "danmuAiRolePrompt") {
       ctl.rows = 6;
       ctl.maxLength = 4000;
@@ -1368,7 +1420,11 @@ function buildSettingsPanel(room, idx) {
     if (key === "followerChampagneStep") { ctl.min = "1"; ctl.max = "1000000000"; }
     var value = valueFor(field);
     ctl.value = value !== undefined && value !== null ? value : "";
-    if (key === "aiAnchorQQ") ctl.value = String(ctl.value).replace(/,/g, "\n");
+    if (key === "aiAnchorQQ" || key === "adminQQs") ctl.value = String(ctl.value).replace(/,/g, "\n");
+    if (key === "adminQQs") {
+      ctl.id = "room-settings-admin-qqs";
+      label.htmlFor = ctl.id;
+    }
     if (field.type === "blockedWords") { ctl.value = Array.isArray(value) ? value.join("\n") : ""; ctl.maxLength = 40500; ctl.rows = 7; }
     if (key === "moderationWarningTemplate") ctl.maxLength = 2000;
     if (key === "moderationOcrMinConfidence") { ctl.min = "0"; ctl.max = "1"; ctl.step = "0.05"; }
@@ -1652,7 +1708,7 @@ function buildSettingsPanel(room, idx) {
     warning: moderationSection.querySelector('[data-field="moderationWarningTemplate"]'),
     cooldown: moderationSection.querySelector('[data-field="moderationWarningCooldownSec"]'),
     confidence: moderationSection.querySelector('[data-field="moderationOcrMinConfidence"]')
-  }, { room: true, index: idx, parse: collectBlockedWords, notify: showToast, onSave: function () { saveRoomSettings(idx, fieldRows); } });
+  }, { room: true, index: idx, parse: collectBlockedWords, notify: showToast, onSave: saveSettings });
 
   var todayDrinkSection = createSection("今日饮品", "仅在开启时响应今日饮品、今日喝什么和今日喝啥指令；可覆盖全局开关、冷却时间、模板和本地饮品菜单。");
   todayDrinkSection.classList.add("room-today-meal-section");
@@ -1992,7 +2048,17 @@ function buildSettingsPanel(room, idx) {
   templateSection.appendChild(templateFields);
 
   // 由上至下依次组织通知、AI、状态查询；动态与视频保留并排的快捷配置。
+  var adminSection = createSection("管理员模式", "授权本群指定账号查询整个 Bot 的日志、查看本群监听状态和重启 Bot。");
+  var adminToggle = createToggle("adminModeEnabled", "管理员在本群 @ 机器人并发送 /help 查看指令。", false);
+  var adminQQs = createField("adminQQs", "用逗号或换行分隔，最多 20 个 QQ 号");
+  function updateAdminRequired() { adminQQs.ctl.required = adminToggle.ctl.checked; }
+  adminToggle.ctl.addEventListener("change", updateAdminRequired);
+  updateAdminRequired();
+  adminSection.appendChild(adminToggle.element);
+  adminSection.appendChild(createToggle("adminLogsEnabled", "日志私发给发令账号，包含其他监听对象的 Bot 日志。", false).element);
+  adminSection.appendChild(adminQQs.element);
   panel.appendChild(templateSection);
+  panel.appendChild(adminSection);
   panel.appendChild(aiSection);
   panel.appendChild(danmuAiSection);
   panel.appendChild(moderationSection);
@@ -2012,7 +2078,7 @@ function buildSettingsPanel(room, idx) {
   saveButton.className = "btn btn-primary";
   saveButton.type = "button";
   saveButton.textContent = "保存设置";
-  saveButton.addEventListener("click", function () { saveRoomSettings(idx, fieldRows); });
+  saveButton.addEventListener("click", saveSettings);
   saveBar.appendChild(saveButton);
   panel.appendChild(saveBar);
 
@@ -2021,7 +2087,7 @@ function buildSettingsPanel(room, idx) {
 }
 
 // 保存个性化设置
-async function saveRoomSettings(idx, fieldRows) {
+async function saveRoomSettings(idx, fieldRows, expectedRoom) {
   var settings = {};
   // 输入收集与校验可能同步抛错（AI 规则缺回复、菜单重名、阶段非法等）。
   // 必须在此捕获并提示，否则异常在异步函数里变成 unhandled rejection：
@@ -2070,17 +2136,20 @@ async function saveRoomSettings(idx, fieldRows) {
         if (!isNaN(n) && n >= 0) settings[key] = n;
       } else if (key === "aiAnchorQQ") {
         settings[key] = normalizeAnchorQQInput(raw);
+      } else if (key === "adminQQs") {
+        settings[key] = normalizeQQInput(raw, "管理员 QQ");
       } else {
         var s = String(raw || "");
         if (s.trim().length > 0) settings[key] = s;
       }
     }
+    if (settings.adminModeEnabled && !settings.adminQQs) throw new Error("启用管理员模式时须填写至少一个管理员 QQ");
   } catch (collectError) {
     showToast("保存失败: " + collectError.message, "error");
     return;
   }
   try {
-    var result = await api("/api/rooms/" + idx, "PUT", { settings: settings });
+    var result = await api("/api/rooms/" + idx, "PUT", { settings: settings, expectedRoom: expectedRoom });
     showToast("个性化设置已保存", "success");
     currentConfig.rooms = result.rooms;
     renderRooms(result.rooms);
@@ -2095,7 +2164,7 @@ async function syncRoomSettingsWithGlobal() {
   var idx = activeRoomSettingsIndex;
   if (idx === null || !currentConfig.rooms[idx]) return;
   try {
-    var result = await api("/api/rooms/" + idx, "PUT", { settings: {} });
+    var result = await api("/api/rooms/" + idx, "PUT", { settings: {}, expectedRoom: activeRoomSettingsSnapshot });
     currentConfig.rooms = result.rooms;
     renderRooms(result.rooms);
     closeSyncRoomSettingsModal();
@@ -2427,7 +2496,7 @@ async function deleteRoom(idx) {
   var label = roomDisplayName(room);
   if (!confirm("确定删除监听对象 " + label + " 吗？")) return;
   try {
-    var result = await api("/api/rooms/" + idx, "DELETE");
+    var result = await api("/api/rooms/" + idx, "DELETE", { expectedRoom: roomSettingsSnapshot(room) });
     showToast("已删除", "success");
     currentConfig.rooms = result.rooms;
     renderRooms(result.rooms);
@@ -3236,15 +3305,19 @@ async function toggleAiEnabled() {
   }
 }
 
-function normalizeAnchorQQInput(value) {
+function normalizeQQInput(value, label) {
   var raw = String(value || "");
   var accounts = raw.trim() ? raw.trim().split(/[,，;；\s]+/).filter(Boolean) : [];
   if (raw.length > 1000 || accounts.some(function (account) { return !/^[1-9]\d{4,10}$/.test(account); })) {
-    throw new Error("每个主播 QQ 必须是 5 至 11 位数字，用逗号或换行分隔");
+    throw new Error("每个" + label + "必须是 5 至 11 位数字，用逗号或换行分隔");
   }
   var unique = Array.from(new Set(accounts));
-  if (unique.length > 20) throw new Error("每个监听对象最多填写 20 个主播 QQ");
+  if (unique.length > 20) throw new Error("每个监听对象最多填写 20 个" + label);
   return unique.join(",");
+}
+
+function normalizeAnchorQQInput(value) {
+  return normalizeQQInput(value, "主播 QQ");
 }
 
 async function saveAiReplies() {
@@ -4342,6 +4415,7 @@ var navButtons = document.querySelectorAll("[data-view-target]");
 for (var navIndex = 0; navIndex < navButtons.length; navIndex++) {
   navButtons[navIndex].addEventListener("click", function () {
     activeRoomSettingsIndex = null;
+    activeRoomSettingsSnapshot = null;
     switchView(this.getAttribute("data-view-target"));
   });
 }

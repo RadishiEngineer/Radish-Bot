@@ -333,7 +333,7 @@ function createDynamicsMonitor(napcatClient, getConfig) {
                 } else {
                   dynForwarded++;
                 }
-                console.log("[动态] 已转发到群 " + gr.groupId + "：" + (DYNAMIC_TYPE_LABEL[dyn.type] || "发布了新动态") +
+                console.info("[动态] 已转发到群 " + gr.groupId + "：" + (DYNAMIC_TYPE_LABEL[dyn.type] || "发布了新动态") +
                   "：" + briefText(dyn.text, 60) + "（动态 " + dyn.id + "）");
               } else {
                 errors++;
@@ -473,7 +473,7 @@ function createDynamicsMonitor(napcatClient, getConfig) {
       // 发送失败不计入去重记录，用户稍后重试或下一轮自动转发都不会丢失
       return { ok: false, message: "消息发送失败（NapCat 不可用或群消息被拒），请稍后重试" };
     }
-    console.log("[动态] 已手动转发到群 " + room.groupId + "：" + (DYNAMIC_TYPE_LABEL[dyn.type] || "发布了新动态") +
+    console.info("[动态] 已手动转发到群 " + room.groupId + "：" + (DYNAMIC_TYPE_LABEL[dyn.type] || "发布了新动态") +
       "：" + briefText(dyn.text, 60) + "（动态 " + dyn.id + "）");
 
     // 计入按群去重标记，避免自动监测重复转发到本群；

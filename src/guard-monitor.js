@@ -144,7 +144,7 @@ function createGuardMonitor(napcatClient, getConfig, hub) {
       try {
         await napcatClient.sendGroupMsg(room.groupId, message);
         sent = true;
-        console.log("[上舰监控] 已通知 群" + room.groupId + "：" + text.replace(/\n/g, " "));
+        console.info("[上舰监控] 已通知 群" + room.groupId + "：" + text.replace(/\n/g, " "));
       } catch (e) {
         console.error("[上舰监控] 群消息发送失败（群" + room.groupId + "）：" + (e && e.message ? e.message : "未知错误"));
       } finally {

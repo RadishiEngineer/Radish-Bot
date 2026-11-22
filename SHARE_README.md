@@ -4,7 +4,7 @@
 
 ```bash
 cd stream-robot
-python3 scripts/build-source-release.py ../updates/stream-robot-source-1.1.0.zip
+python3 scripts/build-source-release.py ../updates/stream-robot-source-1.2.0.zip
 ```
 
 Windows 使用 `python`。输出 ZIP、SHA-256 校验文件和逐文件 manifest；可运行 `python3 test/release-packaging.test.py` 验证隐私边界。
@@ -20,5 +20,6 @@ NapCat 需要单独安装，源码包不含其安装脚本或安装包。请按 
 3. 将 `.env.example` 复制成自己的 `.env`，填写 NapCat HTTP 地址和至少 16 字符的 Token。NapCat 需先启动 HTTP **服务器**适配器；AI 事件通过 HTTP **客户端**上报 `http://127.0.0.1:3001/onebot/event`。
 4. 使用普通 `npm start`，或配置独立管理员更新凭据后用 `python3 scripts/update-manager.py /你的/bot目录` 托管。普通启动不支持应用内更新。
 5. 访问 `http://127.0.0.1:3001` 添加自己的直播间、QQ群和需要的 B站 Cookie。远程管理必须经过受控 HTTPS 反向代理和站点登录。
+6. 使用 QQ 管理员指令时，配置 NapCat 事件签名并为对应监听对象填写管理员 QQ。配置步骤见 [QQ 管理员模式](docs/admin-commands.md)。
 
 源码更新仅允许管理员使用本机放置的受信任包，且严格匹配版本和旧文件哈希。Docker 使用镜像更新并单独重建 Bot 服务。首次迁移、回滚与数据保护见 [安全更新说明](docs/update-safety.md)。

@@ -152,6 +152,8 @@ const DEFAULT_CONFIG = {
   atAllLive: false,
   atAllOffline: false,
   enabled: true,
+  adminCommandsEnabled: true,
+  adminRebootEnabled: true,
   aiEnabled: false,
   danmuAiEnabled: false,
   danmuAiTriggerMode: "all",
@@ -424,6 +426,9 @@ const SETTINGS_KEYS = {
   danmuAiHistoryRounds: "danmuAiHistoryRounds",
   danmuAiProviderConfig: "aiProviderConfig",
   moderationEnabled: "bool",
+  adminModeEnabled: "bool",
+  adminLogsEnabled: "bool",
+  adminQQs: "qqList",
   moderationOcrEnabled: "bool",
   moderationOcrMinConfidence: "confidence",
   moderationAiFallbackEnabled: "bool",
@@ -531,6 +536,7 @@ function sanitizeSettings(raw) {
       if (!isNaN(n) && n >= 0 && n <= 3600) out[k] = n;
     }
   }
+  if (out.adminModeEnabled === true && !out.adminQQs) out.adminModeEnabled = false;
   return out;
 }
 
@@ -818,6 +824,8 @@ function loadConfig() {
       atAllLive: typeof parsed.atAllLive === "boolean" ? parsed.atAllLive : (typeof parsed.atAll === "boolean" ? parsed.atAll : false),
       atAllOffline: typeof parsed.atAllOffline === "boolean" ? parsed.atAllOffline : (typeof parsed.atAll === "boolean" ? parsed.atAll : false),
       enabled: typeof parsed.enabled === "boolean" ? parsed.enabled : true,
+      adminCommandsEnabled: parsed.adminCommandsEnabled !== false,
+      adminRebootEnabled: parsed.adminRebootEnabled !== false,
       liveNotify: typeof parsed.liveNotify === "boolean" ? parsed.liveNotify : true,
       offlineNotify: typeof parsed.offlineNotify === "boolean" ? parsed.offlineNotify : false,
       aiEnabled: typeof parsed.aiEnabled === "boolean" ? parsed.aiEnabled : false,
