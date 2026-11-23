@@ -1,7 +1,8 @@
 "use strict";
 
 const { getBatchRoomInfo, getBatchStatusByUids, resolveUidByRoomId, isBiliUrl } = require("./bilibili");
-const { loadConfig, saveConfig, roomSetting, withConfigLock, DEFAULT_MESSAGE_TEMPLATE, DEFAULT_OFFLINE_TEMPLATE } = require("./config");
+const { loadConfig, saveConfig, roomSetting, withConfigLock, DEFAULT_MESSAGE_TEMPLATE, DEFAULT_OFFLINE_TEMPLATE,
+  CHECK_INTERVAL_MIN, CHECK_INTERVAL_MAX } = require("./config");
 
 // 预编译正则
 const { getStreamerName } = require("./streamer-name");
@@ -139,6 +140,19 @@ function liveNoticeSession(previous, info, observedAt, live) {
     previous.pendingSessionStart || parseBiliLiveTime(info.liveTime) || observedAt;
 }
 
+function liveDeliveryState(status, key, type, session) {
+  const record = status.__liveDeliveries?.[key]?.[type];
+  return record?.session === session ? record.outcome : undefined;
+}
+
+function recordLiveDelivery(status, key, type, session, outcome) {
+  if (!Number.isFinite(session) || session <= 0) return;
+  const deliveries = status.__liveDeliveries || {};
+  const group = deliveries[key] || {};
+  if (group[type]?.session > session || group[type]?.session === session && group[type].outcome === "sent") return;
+  status.__liveDeliveries = { ...deliveries, [key]: { ...group, [type]: { session, outcome } } };
+}
+
 /**
  * 直播状态轮询（按主播 UID 查询，每对象独立设置）
  * 直播信息（标题/封面/时长等）以 UID 为键存储到 config.runtime.status；
@@ -159,6 +173,10 @@ function checkLiveStatus(napcatClient, overrideConfig) {
 
 async function runLiveStatusCheck(napcatClient, overrideConfig) {
   var config = overrideConfig || loadConfig();
+  var configuredInterval = Number(config.checkInterval || process.env.CHECK_INTERVAL);
+  var pollInterval = configuredInterval >= CHECK_INTERVAL_MIN && configuredInterval <= CHECK_INTERVAL_MAX
+    ? configuredInterval : 30_000;
+  var deliveryWindow = Math.max(120_000, pollInterval + 60_000);
 
   if (!config.enabled) {
     return { checked: 0, notified: 0, errors: 0, skipped: "disabled" };
@@ -366,9 +384,10 @@ async function runLiveStatusCheck(napcatClient, overrideConfig) {
     var offlineObservedAt = prevStatus.offlineObservedAt || observation.observedAt;
     var liveConfirmedAt = prevStatus.liveStatus === 1 && prevStatus.liveConfirmedAt || observation.confirmedAt;
     var offlineConfirmedAt = prevStatus.liveStatus === 0 && prevStatus.offlineConfirmedAt || observation.confirmedAt;
-    var liveDeadline = liveConfirmedAt + 120_000;
-    var offlineDeadline = offlineConfirmedAt + 120_000;
-    if (isLive && liveNotified && liveNotify && prevStatus.liveStatus === 1 && !prevStatus.liveNoticeTracked) {
+    var liveDeadline = liveConfirmedAt + deliveryWindow;
+    var offlineDeadline = offlineConfirmedAt + deliveryWindow;
+    if (isLive && liveDeliveryState(status, notifyKey, "live", sessionKey)) liveNotified = true;
+    if (isLive && liveNotified && prevStatus.liveStatus === 1 && !prevStatus.liveNoticeTracked) {
       if (!status.__legacyLive || typeof status.__legacyLive !== "object") status.__legacyLive = Object.create(null);
       status.__legacyLive[notifyKey] = sessionKey;
     } else if (!isLive && status.__legacyLive) {
@@ -402,6 +421,7 @@ async function runLiveStatusCheck(napcatClient, overrideConfig) {
             source: "live", room, eventId: ["live", uid, sessionKey],
             occurredAt: Math.min(sessionKey, liveObservedAt), expiresAt: liveDeadline
           });
+          recordLiveDelivery(status, notifyKey, "live", sessionKey, "sent");
           if (!liveDelivery?.duplicate) {
             console.info("[Notifier] 已发送开播提醒（UID " + uid + "，房间 " + roomIdForMsg + "，群 " + room.groupId + "）");
             notified++;
@@ -409,6 +429,7 @@ async function runLiveStatusCheck(napcatClient, overrideConfig) {
           }
           liveNotified = true;
         } catch (e) {
+          if (e?.code === "QQ_UNKNOWN") recordLiveDelivery(status, notifyKey, "live", sessionKey, "unknown");
           liveNotified = e?.code !== "QQ_CAPACITY";
           if (!liveNotified) delete _lastNotifyTime[notifyKey + ":live"];
           if (!["QQ_PAUSED", "QQ_EXPIRED", "QQ_UNAUTHORIZED", "QQ_STOPPED"].includes(e?.code)) {
@@ -423,7 +444,8 @@ async function runLiveStatusCheck(napcatClient, overrideConfig) {
       // ===== 下播检测：已开播已通知 -> 现在下播了，发送下播通知并重置 =====
       // 供粉丝动态板在周日直播结束时立即补发周报使用；不依赖下播通知是否开启。
       if (prevStatus.liveStatus === 1) liveEnded.push({ uid: uid, groupId: room.groupId, roomKey: notifyKey });
-      if (!offlineNotify || !room.groupId || !napcatClient || Date.now() >= offlineDeadline) {
+      if (!offlineNotify || !room.groupId || !napcatClient || Date.now() >= offlineDeadline ||
+          liveDeliveryState(status, notifyKey, "offline", sessionKey)) {
         // 未开启下播通知（或无群可发）：下播时也重置状态，恢复开播监控
         liveNotified = false;
       } else if (globalSendCount < MAX_SENDS_PER_CYCLE && canNotify(notifyKey, "offline")) {
@@ -443,6 +465,7 @@ async function runLiveStatusCheck(napcatClient, overrideConfig) {
             occurredAt: offlineObservedAt,
             expiresAt: offlineDeadline
           });
+          recordLiveDelivery(status, notifyKey, "offline", sessionKey, "sent");
           if (!offlineDelivery?.duplicate) {
             console.info("[Notifier] 已发送下播提醒（UID " + uid + "，房间 " + roomIdForMsg + "，群 " + room.groupId + "）");
             notified++;
@@ -450,6 +473,7 @@ async function runLiveStatusCheck(napcatClient, overrideConfig) {
           }
           liveNotified = false;
         } catch (e) {
+          if (e?.code === "QQ_UNKNOWN") recordLiveDelivery(status, notifyKey, "offline", sessionKey, "unknown");
           liveNotified = e?.code === "QQ_CAPACITY";
           if (liveNotified) delete _lastNotifyTime[notifyKey + ":offline"];
           if (!["QQ_PAUSED", "QQ_EXPIRED", "QQ_UNAUTHORIZED", "QQ_STOPPED"].includes(e?.code)) {
@@ -509,6 +533,8 @@ module.exports = {
   buildMessageFromTemplate: buildMessageFromTemplate,
   checkLiveStatus: checkLiveStatus,
   liveNoticeSession: liveNoticeSession,
+  liveDeliveryState: liveDeliveryState,
+  recordLiveDelivery: recordLiveDelivery,
   formatDuration: formatDuration,
   parseBiliLiveTime: parseBiliLiveTime
 };

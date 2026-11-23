@@ -190,8 +190,12 @@ async function verifyWebNotifications() {
   const { createQQOutbox } = require("../src/qq-outbox");
   const outbox = createQQOutbox();
   const recordMessage = client.sendGroupMsg;
+  let onDelivery;
   client.sendGroupMsg = (groupId, segments, metadata) => outbox.enqueue(
-    "group:" + groupId, segments, metadata, () => recordMessage(groupId, segments));
+    "group:" + groupId, segments, metadata, async () => {
+      if (onDelivery) await onDelivery();
+      return recordMessage(groupId, segments);
+    });
   const password = "notification-name-test-dashboard";
   const authorization = "Basic " + Buffer.from("admin:" + password).toString("base64");
   const server = http.createServer(createWebApp(client, { dashboardPassword: password }).app);
@@ -246,7 +250,7 @@ async function verifyWebNotifications() {
     assert.equal(client.sent.length, before + 1, "the polling path shares the manual session");
 
     const legacyRoom = target("6002", 6102, "legacy-notification", {
-      qqNotificationsEnabled: true, atAllLive: true, atAllOffline: true
+      qqNotificationsEnabled: true, atAllLive: true, atAllOffline: true, liveNotify: false
     });
     seed([legacyRoom], { status: { "6002": { liveStatus: 1, liveNotified: true } } });
     assert.equal((await request("POST", "/rooms/0/send", { type: "live" })).duplicate, true);
@@ -254,13 +258,43 @@ async function verifyWebNotifications() {
     await request("PUT", "/rooms/0", { groupId: 6103 });
     const moved = configModule.loadConfig().rooms[0];
     assert.equal(moved.groupId, 6103);
-    assert.deepEqual(moved.settings, {});
+    assert.deepEqual(moved.settings, { liveNotify: false });
 
     seed([target("6003", 6104, "manual-only", { liveNotify: false })]);
     await checkLiveStatus(client);
     assert.equal(client.sent.length, before + 1);
-    assert.equal((await request("POST", "/rooms/0/send", { type: "live" })).duplicate, false);
+    let sendingStarted, finishSending;
+    const started = new Promise(resolve => { sendingStarted = resolve; });
+    const waiting = new Promise(resolve => { finishSending = resolve; });
+    onDelivery = () => { sendingStarted(); return waiting; };
+    const sending = request("POST", "/rooms/0/send", { type: "live" });
+    await Promise.race([started, sending.then(() => assert.fail("the mocked delivery must wait"))]);
+    try {
+      await request("PUT", "/rooms/0", { name: "修改备注" });
+    } finally {
+      onDelivery = null;
+      finishSending();
+    }
+    assert.equal((await sending).duplicate, false);
     assert.equal(client.sent.length, before + 2, "automatic suppression must not prevent manual delivery");
+    const realNow = Date.now;
+    const tomorrow = realNow() + 24 * 60 * 60 * 1000 + 1000;
+    Date.now = () => tomorrow;
+    try {
+      assert.equal((await request("POST", "/rooms/0/send", { type: "live" })).duplicate, true);
+      assert.equal(client.sent.length, before + 2, "a confirmed session stays deduplicated past the outbox retention");
+    } finally {
+      Date.now = realNow;
+    }
+
+    seed([target("6004", 6105, "stale-preview")], { status: { "6004": { liveStatus: 0 } } });
+    liveState = 0;
+    await request("GET", "/rooms/0/preview?type=live");
+    liveState = 1;
+    await checkLiveStatus(client);
+    assert.equal((await request("POST", "/rooms/0/send", { type: "live" })).duplicate, false);
+    await checkLiveStatus(client);
+    assert.equal(client.sent.length, before + 3, "an older preview must not select the manual-only delivery key");
   } finally {
     omitLiveStart = false;
     if (server.closeAllConnections) server.closeAllConnections();

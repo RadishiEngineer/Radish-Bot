@@ -103,10 +103,10 @@ async function slowPollingNotice() {
   bili.getBatchStatusByUids = async () => new Map();
   const config = {
     enabled: true, checkInterval: 180_000, offlineNotify: true,
-    rooms: [{ uid, roomId, groupId: 10 }], runtime: { status: {} }
+    rooms: [10, 11, 12, 13, 14, 15].map(groupId => ({ uid, roomId, groupId })), runtime: { status: {} }
   };
   const sent = [];
-  const client = { async sendGroupMsg(group, segments, metadata) { sent.push(metadata); } };
+  const client = { async sendGroupMsg(group, segments, metadata) { sent.push({ ...metadata, group }); } };
   delete require.cache[require.resolve("../src/notifier")];
   const { checkLiveStatus } = require("../src/notifier");
   const run = () => checkLiveStatus(client, config);
@@ -120,15 +120,22 @@ async function slowPollingNotice() {
     await run();
     assert.equal(sent[0].eventId[0], "live");
     assert.ok(sent[0].occurredAt <= liveObservedAt);
-    assert.equal(sent[0].expiresAt - clock, 120_000);
+    assert.equal(sent[0].expiresAt - clock, 240_000);
+    assert.equal(sent.length, 5);
+    clock += 180_000;
+    await run();
+    assert.deepEqual(sent.map(notice => notice.group), [10, 11, 12, 13, 14, 15]);
     live = false;
     const offlineObservedAt = clock;
     await run();
     clock += 180_000;
     await run();
-    assert.equal(sent[1].eventId[0], "offline");
-    assert.equal(sent[1].occurredAt, offlineObservedAt);
-    assert.equal(sent[1].expiresAt - clock, 120_000);
+    assert.equal(sent[6].eventId[0], "offline");
+    assert.equal(sent[6].occurredAt, offlineObservedAt);
+    assert.equal(sent[6].expiresAt - clock, 240_000);
+    clock += 180_000;
+    await run();
+    assert.deepEqual(sent.slice(6).map(notice => notice.group), [10, 11, 12, 13, 14, 15]);
   } finally {
     Date.now = realNow;
   }

@@ -7,7 +7,8 @@ const { loadConfig, saveConfig, withConfigLock, DEFAULT_MESSAGE_TEMPLATE, DEFAUL
 const { scrapeRecentDrinks } = require("./drink-scraper");
 const { scrapeRecentMeals } = require("./meal-scraper");
 const { resolveStreamerName } = require("./streamer-name");
-const { checkLiveStatus, buildMessageFromTemplate, formatDuration, liveNoticeSession } = require("./notifier");
+const { checkLiveStatus, buildMessageFromTemplate, formatDuration, liveNoticeSession,
+  liveDeliveryState, recordLiveDelivery } = require("./notifier");
 const { buildFollowerMessage } = require("./followers");
 const { createEventHandler } = require("./events");
 const { parseAnchorQQs, qqId } = require("./ai-conversation");
@@ -380,11 +381,11 @@ setInterval(function () {
 const _uidRoomInfoCache = new Map();
 const UID_CACHE_TTL = 30000;
 
-async function getCachedRoomInfoByUid(uid) {
+async function getCachedRoomInfoByUid(uid, fresh = false) {
   var key = String(uid);
   var cached = _uidRoomInfoCache.get(key);
   var now = Date.now();
-  if (cached && (now - cached.ts) < UID_CACHE_TTL) {
+  if (!fresh && cached && (now - cached.ts) < UID_CACHE_TTL) {
     return cached.info;
   }
   var info = await retryOnRateLimit(function () { return getRoomInfoByUid(key); }, 6);
@@ -821,6 +822,9 @@ function createWebApp(napcatClient, opts) {
     }
     if (status.__legacyLive && typeof status.__legacyLive === "object") {
       delete status.__legacyLive[String(room.uid) + "@" + String(room.groupId || "")];
+    }
+    if (status.__liveDeliveries && typeof status.__liveDeliveries === "object") {
+      delete status.__liveDeliveries[String(room.uid) + "@" + String(room.groupId || "")];
     }
   }
 
@@ -1716,10 +1720,11 @@ function createWebApp(napcatClient, opts) {
       var roomSettingsIdentity = Object.fromEntries(ROOM_IDENTITY_FIELDS.map(key => [key, String(room[key] || "")]));
       var uid = room.uid || (await resolveRoomUid(room)) || null;
       if (!uid) return res.status(400).json({ ok: false, error: "无法获取主播UID" });
-      var info = await getCachedRoomInfoByUid(uid);
+      var info = await getCachedRoomInfoByUid(uid, true);
       var roomId = info.roomId || room.roomId || "";
 
       var roomInfoStatus = Number(info.liveStatus);
+      var deliveryKey = String(uid) + "@" + String(room.groupId);
       var prepared = await withConfigLock(function () {
         var current = loadConfig();
         if (!matchesRoomSnapshot(current.rooms[idx], roomSettingsIdentity)) return null;
@@ -1728,27 +1733,29 @@ function createWebApp(napcatClient, opts) {
         var previous = state[uid] || (legacy && (!legacy.uid || String(legacy.uid) === String(uid)) ? legacy : {});
         if (type === "live" && roomInfoStatus === 1) {
           var session = liveNoticeSession(previous, info, requestedAt, true);
-          var key = String(uid) + "@" + String(room.groupId);
-          var marker = state.__notified?.[key];
+          var marker = state.__notified?.[deliveryKey];
           var legacyMarker = !previous.liveNoticeTracked && previous.liveStatus === 1 &&
-            roomSetting(current.rooms[idx], "liveNotify", current) !== false &&
             (marker === true || marker === undefined && previous.liveNotified === true);
-          if (legacyMarker || state.__legacyLive?.[key] === session) {
+          if (legacyMarker || state.__legacyLive?.[deliveryKey] === session) {
             return { previous, duplicate: true };
           }
           if (!(previous.liveStatus === 1 && previous.sessionStartedAt) && !state[uid]?.pendingSessionStart) {
             var status = { ...state, [uid]: { ...previous, pendingSessionStart: session } };
             saveConfig({ ...current, runtime: { ...current.runtime, status } }, { strict: true });
           }
-          return { previous, session };
+          return { previous, session, outcome: liveDeliveryState(state, deliveryKey, type, session) };
         }
-        return { previous, session: type === "offline" && [0, 2].includes(roomInfoStatus)
-          ? liveNoticeSession(previous, info, requestedAt, false) : null };
+        var offlineSession = type === "offline" && [0, 2].includes(roomInfoStatus)
+          ? liveNoticeSession(previous, info, requestedAt, false) : null;
+        return { previous, session: offlineSession, outcome: liveDeliveryState(state, deliveryKey, type, offlineSession) };
       });
       if (!prepared) return changedRoom(res);
       var prev = prepared.previous;
       var liveTitle = info.title || prev.title || "未知标题";
-      if (prepared.duplicate) return res.json({ ok: true, duplicate: true, type, groupId: room.groupId, title: liveTitle });
+      if (prepared.duplicate || prepared.outcome === "sent") {
+        return res.json({ ok: true, duplicate: true, type, groupId: room.groupId, title: liveTitle });
+      }
+      if (prepared.outcome === "unknown") throw new QQSendError("QQ_UNKNOWN", "此前投递结果未知，请核对 QQ 消息");
       var session = prepared.session;
       var metadata = { source: "web-" + type, room, occurredAt: requestedAt, expiresAt: requestedAt + 30_000 };
       if (Number.isFinite(session) && session > 0) {
@@ -1756,6 +1763,30 @@ function createWebApp(napcatClient, opts) {
       } else {
         metadata.eventId = ["web", type, String(uid)];
         metadata.dedupeMs = 60_000;
+      }
+      async function saveNoticeOutcome(outcome) {
+        if (!Number.isFinite(session) || session <= 0) return;
+        await withConfigLock(function () {
+          var current = loadConfig();
+          if (!current.rooms.some(item =>
+            String(item.groupId || "") === roomSettingsIdentity.groupId &&
+            (!roomSettingsIdentity.roomId || String(item.roomId || "") === roomSettingsIdentity.roomId) &&
+            (String(item.uid || "") === String(uid) || !item.uid && !roomSettingsIdentity.uid))) return;
+          var status = { ...current.runtime.status };
+          recordLiveDelivery(status, deliveryKey, type, session, outcome);
+          saveConfig({ ...current, runtime: { ...current.runtime, status } }, { strict: true });
+        });
+      }
+      async function sendNotice(segments) {
+        var result;
+        try {
+          result = await napcatClient.sendGroupMsg(Number(room.groupId), segments, metadata);
+        } catch (error) {
+          if (error?.code === "QQ_UNKNOWN") await saveNoticeOutcome("unknown");
+          throw error;
+        }
+        await saveNoticeOutcome("sent");
+        return result;
       }
 
       if (type === "offline") {
@@ -1769,7 +1800,7 @@ function createWebApp(napcatClient, opts) {
           name: await resolveStreamerName(room, config, info),
           duration: duration
         }, room.settings?.atAllOffline === true);
-        var offlineDelivery = await napcatClient.sendGroupMsg(Number(room.groupId), msg, metadata);
+        var offlineDelivery = await sendNotice(msg);
         return res.json({ ok: true, duplicate: offlineDelivery?.duplicate === true, type: "offline", groupId: room.groupId, title: prev.title || info.title });
       }
 
@@ -1782,7 +1813,7 @@ function createWebApp(napcatClient, opts) {
         cover: info.cover || prev.cover,
         name: await resolveStreamerName(room, config, info)
       }, room.settings?.atAllLive === true);
-      var liveDelivery = await napcatClient.sendGroupMsg(Number(room.groupId), msgLive, metadata);
+      var liveDelivery = await sendNotice(msgLive);
       res.json({ ok: true, duplicate: liveDelivery?.duplicate === true, type: "live", groupId: room.groupId, title: liveTitle });
     } catch (e) {
       safeError(res, e);
