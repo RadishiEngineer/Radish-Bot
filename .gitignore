@@ -52,3 +52,35 @@ docs/webui-verification/
 coverage/
 test-results/
 playwright-report/
+
+# Local-only regression scripts and their archives
+/test/
+/tests/
+**/test_*.py
+**/*.test.js
+**/*.test.cjs
+**/*.test.mjs
+**/*.spec.js
+**/*.spec.cjs
+**/*.spec.mjs
+local-archives/
+.local-validation/
+/asr/
+/scripts/setup-local-asr.ps1
+/docs/local-asr-windows.md
+/docs/live-audio-stt.md
+
+# Private credentials outside the runtime data directory
+.aws/
+.ssh/
+.codex/
+.agents/
+credentials.json
+cookies.json
+auth.json
+*-监听配置.json
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.backup

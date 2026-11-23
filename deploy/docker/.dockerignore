@@ -30,11 +30,6 @@
 !docs/
 !docs/**/
 !docs/**/*.md
-!test/
-!test/**/
-!test/**/*.js
-!test/**/*.cjs
-!test/**/*.py
 !scripts/
 !scripts/check-ocr.js
 !scripts/start-bot.js
@@ -44,9 +39,6 @@
 !docker/supervisor.py
 !docker/healthcheck.py
 !docker/update-image.py
-!docker/test_bootstrap.py
-!docker/test_supervisor.py
-!docker/test_update_image.py
 
 !ocr/
 !ocr/worker.py
@@ -123,6 +115,14 @@
 
 !.dockerignore
 !.env.example
-# This reviewed auth regression filename contains "token" but no credentials.
-!test/webui-no-token.test.js
-!test/live-report-snapshot-chart.test.js
+**/test/**
+**/tests/**
+**/test_*.py
+**/*.test.*
+**/*.spec.*
+**/local-archives/**
+**/.local-validation/**
+**/asr/**
+**/setup-local-asr.ps1
+**/local-asr-windows.md
+**/live-audio-stt.md

@@ -9,21 +9,19 @@ import stat
 import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
-TOP_FILES = {".env.example", ".gitignore", ".dockerignore", ".htaccess", ".zcodeignore", "LICENSE", "package.json", "package-lock.json", "README.md", "SHARE_README.md"}
-DIRECTORIES = {"src", "public", "docs", "test", "scripts", "ocr", "asr", "resources"}
+TOP_FILES = {".env.example", ".gitignore", ".dockerignore", "LICENSE", "package.json", "package-lock.json", "README.md", "SHARE_README.md"}
+DIRECTORIES = {"src", "public", "docs", "scripts", "ocr", "resources"}
 BLOCKED_PARTS = {".git", ".hg", ".svn", ".aws", ".agents", ".codex", ".ssh", "node_modules", "data", "db", "database", "databases", "backup", "backups", "update-backups", "update-inbox", "update-control", ".update-control", "updates", "cache", "caches", "audit", "audits", ".webui-audit", "webui-verification", "logs", "runtime", "tmp", "temp", "sessions", "reports", "screenshots", "uploads", "napcat.shell", "venv", ".venv", ".venv-ocr", "__pycache__", "coverage", "test-results", "playwright-report"}
-REVIEWED_CODE_FILES = {"test/webui-no-token.test.js", "test/live-report-snapshot-chart.test.js"}
+TEST_FILE = re.compile(r"(?:^test_.*\.py$|\.(?:test|spec)\.(?:js|cjs|mjs|py)$)", re.I)
+LOCAL_ONLY_FILES = {"scripts/setup-local-asr.ps1", "docs/local-asr-windows.md", "docs/live-audio-stt.md"}
 CI_FILES = {".github/workflows/ci.yml"}
 DOCKER_TEMPLATE_PATH = Path("deploy/docker")
 DOCKER_TEMPLATE_FILES = (
     ".dockerignore", ".env.example", "Dockerfile", "compose.yaml", "compose.registry.yaml", "README.md",
     "docker/bootstrap.py", "docker/healthcheck.py", "docker/supervisor.py", "docker/update-image.py",
-    "docker/test_bootstrap.py", "docker/test_supervisor.py", "docker/test_update_image.py",
-    "docker/publish-image.yml.example",
 )
 CODE_SUFFIXES = {".js", ".cjs", ".mjs", ".py", ".sh", ".ps1"}
 OCR_FILES = {"worker.py", "requirements.txt", "THIRD_PARTY_NOTICES.md", "LICENSE-RapidOCR.txt", "LICENSE-PaddleOCR.txt", "models/manifest.json", "models/det.onnx", "models/cls.onnx", "models/rec.onnx"}
-ASR_FILES = {"worker.py", "capture.py", "benchmark.py", "preview.py", "prepare.py", "download-test-sample.py", "requirements-windows.txt", "README.md"}
 ASSET_NAMES = {"bold.ttf", "normal.ttf", "cloud.ttf", "emoji.ttf", "box.png", "business.png", "captain.png", "commander.png", "face.png", "governor.png", "link.png", "mask.png", "personal.png", "tb.png", "tick.png", "tick_big.png", "time.png", "tv.png", "video.png", "vip.png"}
 SENSITIVE_NAME = re.compile(r"(?:^|[._-])(?:secrets?|credentials?|cookies?|tokens?|private|backups?|caches?|audits?|snapshots?|bak|dump)(?:[._-]|$)", re.I)
 VERSION_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
@@ -36,14 +34,16 @@ def sha(data):
 def included(relative):
     relative = PurePosixPath(relative.as_posix() if isinstance(relative, Path) else relative)
     name = relative.as_posix()
+    if name in LOCAL_ONLY_FILES:
+        return False
     if name in TOP_FILES:
         return True
     if relative.is_absolute() or any(part in {"", ".", ".."} for part in relative.parts) or "\\" in name or ":" in name:
         return False
     if any(part.endswith((".", " ")) or re.match(r"^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)", part, re.I) for part in relative.parts):
         return False
-    if name in REVIEWED_CODE_FILES:
-        return True
+    if TEST_FILE.search(relative.name) or any(part.casefold() in {"test", "tests"} for part in relative.parts):
+        return False
     if any(part.casefold() in BLOCKED_PARTS or part.startswith(".") or SENSITIVE_NAME.search(part) for part in relative.parts):
         return False
     if not relative.parts or relative.parts[0] not in DIRECTORIES:
@@ -51,8 +51,6 @@ def included(relative):
     group = relative.parts[0]
     if group == "ocr":
         return "/".join(relative.parts[1:]) in OCR_FILES
-    if group == "asr":
-        return "/".join(relative.parts[1:]) in ASR_FILES
     if group == "resources":
         return len(relative.parts) == 3 and relative.parts[1] == "starbot" and relative.name in ASSET_NAMES
     if group == "docs":
@@ -82,10 +80,6 @@ def collect_files(root, *, include_ci=False, include_deploy=False, legacy_baseli
             child = directory / name
             relative = child.relative_to(root)
             if relative.parts[0] not in DIRECTORIES or any(part.casefold() in BLOCKED_PARTS or part.startswith(".") or SENSITIVE_NAME.search(part) for part in relative.parts):
-                continue
-            # The ASR prototype ships only reviewed files at its directory root.
-            # Never traverse downloaded weights, audio, transcripts or nested data.
-            if relative.parts[0] == "asr" and len(relative.parts) > 1:
                 continue
             if is_link(child):
                 raise ValueError("Source contains symlink or junction: " + relative.as_posix())
@@ -209,7 +203,7 @@ def materialize(files, destination, manifest):
 
 
 def build_source(root, output, secret_envs=None, destination=None):
-    files = collect_files(root, include_ci=True, include_deploy=True)
+    files = collect_files(root, include_deploy=True)
     require_no_secrets(files, [Path(root) / ".env", *(secret_envs or [])])
     version = project_version(files)
     manifest = {
@@ -218,7 +212,7 @@ def build_source(root, output, secret_envs=None, destination=None):
         "package": "stream-robot-" + version,
         "version": version,
         "requirements": {"node": ">=22 <25", "python": ">=3.10 <3.14"},
-        "excluded": ["real environment/configuration", "runtime data and databases", "dependencies and virtual environments", "updates, backups, caches and audits"],
+        "excluded": ["real environment/configuration", "runtime data and databases", "dependencies and virtual environments", "updates, backups, caches and audits", "local test scripts, test fixtures and CI workflows", "Windows ASR prototype and tooling"],
         "files": [{"path": name, "size": len(data), "sha256": sha(data)} for name, data in files.items()],
     }
     output = Path(output)

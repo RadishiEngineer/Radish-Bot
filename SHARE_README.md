@@ -4,10 +4,10 @@
 
 ```bash
 cd stream-robot
-python3 scripts/build-source-release.py ../updates/stream-robot-source-1.2.0.zip
+python3 scripts/build-source-release.py ../updates/stream-robot-source-1.2.1.zip
 ```
 
-Windows 使用 `python`。输出 ZIP、SHA-256 校验文件和逐文件 manifest；可运行 `python3 test/release-packaging.test.py` 验证隐私边界。
+Windows 使用 `python`。输出 ZIP、SHA-256 校验文件和逐文件 manifest。测试脚本与 Windows ASR 原型仅保存在本地归档，不进入仓库当前版本、源码包或 Docker 包；发布前应核对清单与压缩包内容。
 
 源码包包含程序与界面、锁定依赖定义、说明和部署脚本、必要字体/图标、本地 OCR 固定模型，以及没有真实凭据的 `.env.example`。真实 `.env`、全部 `data/`（包括 AI 对话与直播报告）、`guild1.db` 及其他数据库和 sidecar、更新备份/inbox/control、依赖与虚拟环境、审计截图、日志和缓存均被排除；代码目录里误放的同类文件也会被排除。请对照 ZIP 内的 `SOURCE_MANIFEST.json` 审查发布内容。
 
