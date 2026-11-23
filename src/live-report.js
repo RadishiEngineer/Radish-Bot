@@ -845,6 +845,7 @@ function createLiveReportModule(napcatClient, getConfig, hub) {
     st.endTs = 0;
     st.finalized = false;
     st.reportPending = false;
+    delete st.reportRetryTargets;
     st.after = null;
     rec.endToken = null;
     rec.touch();
@@ -1485,7 +1486,11 @@ function createLiveReportModule(napcatClient, getConfig, hub) {
       var h = Math.floor(totalSec / 3600), m = Math.floor((totalSec % 3600) / 60);
       durationText = (h > 0 ? h + "小时" : "") + m + "分钟";
 
-      var targets = findTargetsForUid(uid, config);
+      var retryTargets = Array.isArray(originalState.reportRetryTargets) ? new Set(originalState.reportRetryTargets) : null;
+      var targets = findTargetsForUid(uid, config).filter(room => !retryTargets || retryTargets.has(String(room.groupId)));
+      var unfinished = [];
+      var endedAt = frozen.state.endTs * 1000;
+      var expiresAt = endedAt + 5 * 60_000;
       if (!targets.length) {
         console.log("[直播报告] 没有开启直播报告的监听对象，跳过生成和发送");
       }
@@ -1503,12 +1508,29 @@ function createLiveReportModule(napcatClient, getConfig, hub) {
             roomId: frozen.state.roomId,
             duration: durationText
           }, base64);
-          await napcatClient.sendGroupMsg(room.groupId, message);
-          console.info("[直播报告] 已发送直播报告到群 " + room.groupId);
+          var delivery = await napcatClient.sendGroupMsg(room.groupId, message, {
+            source: "live-report", room, eventId: ["live-report", uid, frozen.state.startTs || frozen.state.endTs],
+            occurredAt: endedAt, expiresAt
+          });
+          if (!delivery?.duplicate) console.info("[直播报告] 已发送直播报告到群 " + room.groupId);
         } catch (e) {
-          console.error("[直播报告] 直播报告发送失败（群 " + room.groupId + "）：" +
-            (e && e.message ? e.message : "未知错误"));
+          if (e?.code === "QQ_CAPACITY") unfinished.push(String(room.groupId));
+          if (!["QQ_PAUSED", "QQ_EXPIRED", "QQ_UNAUTHORIZED", "QQ_STOPPED"].includes(e?.code)) {
+            console.warn("[直播报告] 群 %s 投递未确认 [%s]", room.groupId, e?.code || "UNKNOWN");
+          }
         }
+      }
+
+      if (unfinished.length && isOriginalSession() && Date.now() + 15_000 < expiresAt) {
+        originalState.reportRetryTargets = unfinished;
+        rec.touch();
+        saveDataFile(recorders);
+        var retryTimer = setTimeout(function () {
+          if (finalizeTimers[uid] === retryTimer) delete finalizeTimers[uid];
+          finalizeAndSend(rec, endToken).catch(() => console.error("[直播报告] 重试生成失败"));
+        }, 15_000);
+        finalizeTimers[uid] = retryTimer;
+        return;
       }
 
       // 新场即使在旧场出图期间又下播，也不能被旧场收尾删除。
@@ -1632,7 +1654,8 @@ function createLiveReportModule(napcatClient, getConfig, hub) {
       } else if (rec.state.live) {
         console.log("[直播报告] 轮询确认 " + rec.state.uname +
           " 已下播（弹幕连接未收到下播事件），补一次收尾");
-        endLive(rec, Math.floor(Date.now() / 1000));
+        var observedAt = Number(ps.offlineObservedAt) || Date.now();
+        endLive(rec, Math.floor(observedAt / 1000));
       }
     }
   }

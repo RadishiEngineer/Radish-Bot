@@ -1,0 +1,43 @@
+# REVIEW TEMPLATE ONLY: this file is not an enabled GitHub Actions workflow.
+# Place at .github/workflows/check-image.yml to build and test without publishing.
+# Publishing to a registry requires separate explicit authorization and credentials.
+name: Check versioned Docker image
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve source and version
+        id: source
+        shell: bash
+        run: |
+          if [[ -f Dockerfile && -f docker/supervisor.py ]]; then
+            context=.
+            version=$(node -p "require('./package.json').version")
+          else
+            version=$(node -p "require('./package.json').version")
+            python3 scripts/build-release-pair.py --version "$version" --output "$RUNNER_TEMP/stream-robot-release"
+            context="$RUNNER_TEMP/stream-robot-release/docker"
+          fi
+          echo "context=${context}" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+      - name: Python deployment checks
+        run: python3 -m unittest discover -s "${{ steps.source.outputs.context }}/docker" -v
+      - uses: docker/setup-buildx-action@v4
+      - name: Build without publishing
+        uses: docker/build-push-action@v7
+        with:
+          context: ${{ steps.source.outputs.context }}
+          platforms: linux/amd64
+          push: false
+          tags: stream-robot:${{ steps.source.outputs.version }}
+          build-args: |
+            APP_VERSION=${{ steps.source.outputs.version }}
+            VCS_REF=${{ github.sha }}

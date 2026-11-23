@@ -3,7 +3,7 @@
 /**
  * 修复回归测试，覆盖：
  *  1. loadConfig 保留 runtime.dynamic（动态去重记录跨重启存活，不再重复转发）；
- *  2. 动态/投稿发送失败不计入去重：全部群失败 -> 下一轮重试；至少一群成功 -> 去重；
+ *  2. 动态/投稿按群记录成功投递，手动转发与轮询共享去重；
  *     手动转发失败返回 ok:false 且不写去重记录；
  *  3. 直播报告收尾快照失败（-1）时回退开播基线（fans/guard/medal 的 after 字段）；
  *  4. NapCat 响应按 UTF-8 解码：多字节字符跨 TCP 包不再变成替换符；
@@ -93,9 +93,9 @@ function readConfigFromDisk() {
   assert.strictEqual(rOk.forwarded, 1, "恢复后同一动态应被转发（通知不丢失）");
   var rOk2 = await mOk.checkAndForward();
   assert.strictEqual(rOk2.forwarded, 0, "成功转发后第二轮不得重复");
-  assert.ok(readConfigFromDisk().runtime.dynamic["77"].indexOf("7001") !== -1, "成功后去重记录落盘");
+  assert.deepStrictEqual(readConfigFromDisk().runtime.dynamicManual["77"], [{ id: "7001", gid: "7007" }]);
 
-  // ===== 2b. 部分失败（两群一群失败）：至少一群成功即去重，避免永久成功群被反复打扰 =====
+  // ===== 2b. 部分失败：仅确认已发送的群写入成功去重记录 =====
   dynsByUid["78"] = [{ id: "7002", type: "DYNAMIC_TYPE_WORD", text: "部分失败动态", pic: "", ts: nowSec - 60 }];
   config.saveConfig({
     enabled: true,
@@ -115,10 +115,9 @@ function readConfigFromDisk() {
   var rHalf = await mHalf.checkAndForward();
   assert.strictEqual(rHalf.forwarded, 1, "仅成功的群计为已转发");
   assert.strictEqual(rHalf.errors, 1, "失败的群计入 errors");
-  assert.ok(readConfigFromDisk().runtime.dynamic["78"].indexOf("7002") !== -1,
-    "部分成功时应去重（避免永久失败群拖累已成功群反复收到重复消息）");
+  assert.deepStrictEqual(readConfigFromDisk().runtime.dynamicManual["78"], [{ id: "7002", gid: "7802" }]);
 
-  // ===== 2c. 手动转发失败：返回 ok:false 且不写去重记录 =====
+  // ===== 2c. 手动转发失败保留出站错误，成功投递与自动轮询共享按群记录 =====
   dynsByUid["79"] = [{ id: "7003", type: "DYNAMIC_TYPE_WORD", text: "手动转发动态", pic: "", ts: nowSec - 60 }];
   config.saveConfig({
     enabled: true,
@@ -126,8 +125,7 @@ function readConfigFromDisk() {
     rooms: [{ uid: "79", roomId: "7079", groupId: 7809, name: "主播M", settings: { dynamicNotify: true } }],
     runtime: {}
   });
-  var rManFail = await mFail.forwardLatestForRoom({ uid: "79", groupId: 7809 });
-  assert.strictEqual(rManFail.ok, false, "手动转发失败必须返回 ok:false");
+  await assert.rejects(mFail.forwardLatestForRoom({ uid: "79", groupId: 7809 }), /napcat down/);
   assert.ok(((readConfigFromDisk().runtime.dynamic || {})["79"] || []).indexOf("7003") === -1,
     "手动转发失败不得写去重记录");
   var rManOk = await mOk.forwardLatestForRoom({ uid: "79", groupId: 7809 });
@@ -139,7 +137,7 @@ function readConfigFromDisk() {
   var manualMarkers = ((readConfigFromDisk().runtime.dynamicManual || {})["79"]) || [];
   assert.ok(manualMarkers.some(function (m) { return m && String(m.id) === "7003" && String(m.gid) === "7809"; }),
     "手动转发成功后应写入按群去重标记（dynamicManual）");
-  // 自动轮询遇到已被该群手动收到的动态：跳过该群，且整条动态标记为已处理
+  // 自动轮询遇到该群已经收到的动态时，保留已有的按群标记。
   config.saveConfig({
     enabled: true,
     dynamicCookie: "SESSDATA=test",
@@ -148,8 +146,8 @@ function readConfigFromDisk() {
   });
   var rAutoAfterManual = await mOk.checkAndForward();
   assert.strictEqual(rAutoAfterManual.forwarded, 0, "该群已手动收到时自动轮询不得重复转发");
-  assert.ok(readConfigFromDisk().runtime.dynamic["79"].indexOf("7003") !== -1,
-    "所有目标群均已收到后动态应计入全局去重，后续轮次直接跳过");
+  assert.deepStrictEqual(readConfigFromDisk().runtime.dynamicManual["79"], manualMarkers);
+  assert.equal((await mOk.forwardLatestForRoom({ uid: "79", groupId: 7809 })).duplicate, true);
 
   // ===== 3. 直播报告：收尾快照失败保留未知，不能伪造持平 =====
   var st = newRecorderState("300", 1, "基线回退测试");

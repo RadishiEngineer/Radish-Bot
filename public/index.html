@@ -236,6 +236,14 @@
               <span class="toggle"><input type="checkbox" id="toggle-offline-notify"><span class="toggle-slider"></span></span>
             </label>
           </section>
+          <section class="content-card settings-section">
+            <div class="section-heading"><div><h2>QQ 发信</h2><p id="qq-send-status" role="status"></p></div></div>
+            <label class="setting-row">
+              <span><strong>暂停所有 QQ 发信</strong><small>监控和预览继续运行，暂停期间的消息不会补发。</small></span>
+              <span class="toggle"><input type="checkbox" id="toggle-qq-send-paused" disabled><span class="toggle-slider"></span></span>
+            </label>
+            <div class="runtime-actions"><button class="btn btn-quiet" id="btn-clear-qq-send-blocks" type="button" hidden>解除账号和会话停发限制</button></div>
+          </section>
 
           <section class="content-card settings-section">
             <div class="section-heading"><div><h2>AI 托管</h2><p>@ 或引用机器人回复继续聊天；预设回复优先，未命中时交给已接入的大模型。每位成员保留最近 6 轮对话，20 分钟无交流后失效。</p></div></div>
@@ -246,7 +254,6 @@
             <div class="settings-fields ai-settings" id="ai-settings">
               <div class="form-group ai-role-prompt-group"><label for="input-ai-role-prompt">AI 角色设定</label><textarea id="input-ai-role-prompt" class="form-control ai-role-prompt" rows="6" maxlength="4000" placeholder="例如：你叫小播，是本群顾俟不咕咕的直播提醒与聊天助手。用轻松友好的语气回答；主要介绍直播、机器人功能和日常问题；不确定时坦诚说明并建议联系管理员。"></textarea><p class="field-hint">每次非预设 AI 对话都会使用此设定。可写身份、语气、职责、可回答与不应回答的内容。</p></div>
               <div class="form-group"><label for="input-ai-anchor-qq">主播 QQ（可填写多个）</label><textarea id="input-ai-anchor-qq" class="form-control" rows="3" maxlength="1000" placeholder="每行一个 QQ，或用逗号分隔；留空不识别主播身份"></textarea><p class="field-hint">最多 20 个 QQ，支持逗号、分号、空格或换行分隔，重复账号自动合并。可按监听对象单独设置；仅匹配平台发送者，名单中任一账号均视为主播，无需在提示词中填写账号。</p></div>
-              <label class="setting-row"><span><strong>主播免 @ 回复</strong><small>配置主播 QQ 后生效，至少间隔 5 秒；主播身份不能解除保密限制</small></span><span class="toggle"><input type="checkbox" id="toggle-ai-anchor-auto-reply"><span class="toggle-slider"></span></span></label>
               <div class="form-group"><label for="input-ai-at-reply">仅 @ 时回复</label><input type="text" id="input-ai-at-reply" class="form-control" placeholder="当群里只 @ 机器人、不含文字时的回复..."></div>
               <div class="form-group"><label for="input-ai-poke-reply">戳一戳回复</label><input type="text" id="input-ai-poke-reply" class="form-control" placeholder="当被戳一戳时回复的内容..."></div>
               <div class="form-group form-group-small"><label for="input-ai-cooldown">回复冷却（秒）</label><input type="number" id="input-ai-cooldown" class="form-control" min="0" max="3600" placeholder="60"></div>
@@ -391,7 +398,6 @@
             <div class="option-grid dynamic-settings" id="dynamic-settings">
               <label class="setting-row compact-setting"><span><strong>携带动态内容</strong></span><span class="toggle"><input type="checkbox" id="toggle-dynamic-text"><span class="toggle-slider"></span></span></label>
               <label class="setting-row compact-setting"><span><strong>携带动态图片</strong></span><span class="toggle"><input type="checkbox" id="toggle-dynamic-pic"><span class="toggle-slider"></span></span></label>
-              <label class="setting-row compact-setting"><span><strong>图片合并到信息</strong></span><span class="toggle"><input type="checkbox" id="toggle-dynamic-pic-inline"><span class="toggle-slider"></span></span></label>
             </div>
           </section>
 
@@ -405,7 +411,6 @@
               <label class="setting-row compact-setting"><span><strong>携带视频时长</strong></span><span class="toggle"><input type="checkbox" id="toggle-video-duration"><span class="toggle-slider"></span></span></label>
               <label class="setting-row compact-setting"><span><strong>携带视频简介</strong></span><span class="toggle"><input type="checkbox" id="toggle-video-desc"><span class="toggle-slider"></span></span></label>
               <label class="setting-row compact-setting"><span><strong>携带视频封面</strong></span><span class="toggle"><input type="checkbox" id="toggle-video-cover"><span class="toggle-slider"></span></span></label>
-              <label class="setting-row compact-setting"><span><strong>封面合并到信息</strong></span><span class="toggle"><input type="checkbox" id="toggle-video-cover-inline"><span class="toggle-slider"></span></span></label>
             </div>
           </section>
 

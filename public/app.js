@@ -432,7 +432,9 @@ var ROOM_SETTING_FIELDS = [
   { key: "aiEnabled", label: "AI托管", type: "bool", group: "AI托管" },
   { key: "aiRolePrompt", label: "AI角色设定", type: "textarea", group: "AI托管" },
   { key: "aiAnchorQQ", label: "主播 QQ（可填写多个）", type: "textarea", group: "AI托管" },
+  { key: "qqNotificationsEnabled", label: "授权 QQ 主动通知", type: "bool", group: "通知" },
   { key: "aiAnchorAutoReply", label: "主播免 @ 回复", type: "bool", group: "AI托管" },
+  { key: "aiPokeEnabled", label: "启用戳一戳回复", type: "bool", group: "AI托管" },
   { key: "aiAtReply", label: "@时回复", type: "text", group: "AI托管" },
   { key: "aiPokeReply", label: "戳一戳回复", type: "text", group: "AI托管" },
   { key: "aiRules", label: "预设回复", type: "aiRules", group: "AI托管" },
@@ -486,13 +488,11 @@ var ROOM_SETTING_FIELDS = [
   { key: "dynamicNotify", label: "图文动态转发", type: "bool", group: "图文动态转发" },
   { key: "showDynamicText", label: "携带动态内容", type: "bool", group: "图文动态转发" },
   { key: "showDynamicPic", label: "携带动态图片", type: "bool", group: "图文动态转发" },
-  { key: "dynamicPicInline", label: "图片合并到信息", type: "bool", group: "图文动态转发" },
   // ===== 投稿视频转发 =====
   { key: "videoNotify", label: "投稿视频转发", type: "bool", group: "投稿视频转发" },
   { key: "showVideoDuration", label: "携带视频时长", type: "bool", group: "投稿视频转发" },
   { key: "showVideoDesc", label: "携带视频简介", type: "bool", group: "投稿视频转发" },
   { key: "showVideoCover", label: "携带视频封面", type: "bool", group: "投稿视频转发" },
-  { key: "videoCoverInline", label: "封面合并到信息", type: "bool", group: "投稿视频转发" },
   // ===== 上舰监控 =====
   { key: "guardMonitorEnabled", label: "启用上舰监控", type: "bool", group: "上舰监控" },
   { key: "guardMonitorTemplate", label: "上舰提示模板（{username} {anchor} {room} {guard} {guard_short}）", type: "textarea", group: "上舰监控" },
@@ -591,8 +591,39 @@ function renderAdminCommandSettings(config) {
     adminRebootEnabled: config.adminRebootEnabled !== false
   };
   authStatus.textContent = config.adminEventAuthConfigured
-    ? "Bot 已配置事件令牌。请在 NapCat HTTP 客户端使用相同的 token。"
-    : "请设置 ONEBOT_EVENT_TOKEN，并在 NapCat HTTP 客户端填写相同的 token，保存后重启 Bot。";
+    ? "OneBot 回调要求签名。请在 NapCat HTTP 客户端使用相同的 token。"
+    : "OneBot 回调已停用。请设置 ONEBOT_EVENT_TOKEN，在 NapCat HTTP 客户端填写相同的 token，再重启 Bot。";
+}
+
+function renderQQSendControl(config) {
+  var toggle = document.getElementById("toggle-qq-send-paused");
+  if (!toggle) return;
+  var status = config.qqSendControl;
+  var blocked = status && (status.accountBlocked || status.blockedTargets > 0);
+  toggle.checked = !!status?.paused;
+  toggle.disabled = !config.qqSendAdmin || !status || status.forced || status.storageFailed;
+  var clear = document.getElementById("btn-clear-qq-send-blocks");
+  clear.hidden = !blocked || !config.qqSendAdmin;
+  clear.disabled = !status?.paused || status.storageFailed;
+  var message = status?.storageFailed ? "发信状态存储不可用，已停发。" :
+    status?.forced ? "QQ 发信处于强制暂停状态。" :
+    status?.historyFull ? "投递记录已满，需等待旧记录到期。" :
+    status?.accountBlocked ? "账号发信受限，已停止投递。请核对账号状态。" :
+    status?.blockedTargets ? status.blockedTargets + " 个会话发信受限。" :
+    status?.paused ? "QQ 发信已暂停。" : "主动通知需要在监听对象的设置中授权。";
+  document.getElementById("qq-send-status").textContent =
+    message + (status?.unknownDeliveries ? " 有 " + status.unknownDeliveries + " 条投递结果待核对。" : "") +
+    (config.qqSendAdmin ? "" : " 发信管理需要登录 Bot 后台。");
+}
+
+async function updateQQSendControl(paused, clearBlocks) {
+  try {
+    var body = clearBlocks ? { paused: paused, clearBlocks: true } : { paused: paused };
+    currentConfig.qqSendControl = await api("/api/qq-send-control", "POST", body);
+  } catch (error) {
+    showToast(error.message, "error");
+  }
+  renderQQSendControl(currentConfig);
 }
 
 document.getElementById("btn-save-admin-commands")?.addEventListener("click", async function () {
@@ -627,7 +658,7 @@ async function loadConfig() {
     document.getElementById("toggle-ai-enabled").checked = config.aiEnabled || false;
     document.getElementById("input-ai-role-prompt").value = config.aiRolePrompt || "";
     document.getElementById("input-ai-anchor-qq").value = (config.aiAnchorQQ || "").replace(/,/g, "\n");
-    document.getElementById("toggle-ai-anchor-auto-reply").checked = config.aiAnchorAutoReply !== false;
+    renderQQSendControl(config);
     document.getElementById("input-ai-at-reply").value = config.aiAtReply || "";
     document.getElementById("input-ai-poke-reply").value = config.aiPokeReply || "";
     document.getElementById("input-ai-cooldown").value = config.aiCooldownSec !== undefined ? config.aiCooldownSec : 60;
@@ -694,10 +725,8 @@ async function loadConfig() {
     document.getElementById("toggle-video-duration").checked = config.showVideoDuration !== false;
     document.getElementById("toggle-video-desc").checked = config.showVideoDesc !== false;
     document.getElementById("toggle-video-cover").checked = config.showVideoCover !== false;
-    document.getElementById("toggle-video-cover-inline").checked = config.videoCoverInline !== false;
     document.getElementById("toggle-dynamic-text").checked = config.showDynamicText !== false;
     document.getElementById("toggle-dynamic-pic").checked = config.showDynamicPic !== false;
-    document.getElementById("toggle-dynamic-pic-inline").checked = config.dynamicPicInline !== false;
     document.getElementById("input-dynamic-interval").value = config.dynamicIntervalSec !== undefined ? config.dynamicIntervalSec : 60;
     updateDynamicSettingsVisibility();
     updateVideoSettingsVisibility();
@@ -1330,6 +1359,7 @@ function buildSettingsPanel(room, idx) {
   function valueFor(field) {
     if (Object.prototype.hasOwnProperty.call(settings, field.key)) return settings[field.key];
     if (field.key === "adminLogsEnabled") return true;
+    if (["atAllLive", "atAllOffline", "qqNotificationsEnabled", "aiPokeEnabled", "aiAnchorAutoReply"].includes(field.key)) return false;
     if (currentConfig[field.key] !== undefined) return currentConfig[field.key];
     return DANMU_AI_DEFAULTS[field.key];
   }
@@ -1461,6 +1491,7 @@ function buildSettingsPanel(room, idx) {
   anchorField.element.appendChild(anchorHint);
   aiFields.appendChild(anchorField.element);
   aiFields.appendChild(createToggle("aiAnchorAutoReply", "主播无须 @ 即可交流，至少间隔 5 秒，遵守保密规则", false).element);
+  aiFields.appendChild(createToggle("aiPokeEnabled", "有人戳机器人时回复预设文案", false).element);
   aiFields.appendChild(createField("aiAtReply", "当群里 @ 机器人时回复的内容...").element);
   aiFields.appendChild(createField("aiPokeReply", "当被戳一戳时回复的内容...").element);
   aiFields.appendChild(createField("aiCooldownSec", "60").element);
@@ -1826,7 +1857,6 @@ function buildSettingsPanel(room, idx) {
   dynamicOptions.className = "option-grid dynamic-settings";
   dynamicOptions.appendChild(createToggle("showDynamicText", "", true).element);
   dynamicOptions.appendChild(createToggle("showDynamicPic", "", true).element);
-  dynamicOptions.appendChild(createToggle("dynamicPicInline", "", true).element);
   dynamicSection.appendChild(dynamicOptions);
   dynamicToggle.ctl.addEventListener("change", function () { setPersonalSectionEnabled(dynamicOptions, dynamicToggle.ctl.checked); });
   setPersonalSectionEnabled(dynamicOptions, dynamicToggle.ctl.checked);
@@ -1839,7 +1869,6 @@ function buildSettingsPanel(room, idx) {
   videoOptions.appendChild(createToggle("showVideoDuration", "", true).element);
   videoOptions.appendChild(createToggle("showVideoDesc", "", true).element);
   videoOptions.appendChild(createToggle("showVideoCover", "", true).element);
-  videoOptions.appendChild(createToggle("videoCoverInline", "", true).element);
   videoSection.appendChild(videoOptions);
   videoToggle.ctl.addEventListener("change", function () { setPersonalSectionEnabled(videoOptions, videoToggle.ctl.checked); });
   setPersonalSectionEnabled(videoOptions, videoToggle.ctl.checked);
@@ -2030,6 +2059,7 @@ function buildSettingsPanel(room, idx) {
   templateMonitoringTitle.textContent = "直播监测";
   var templateMonitoringOptions = document.createElement("div");
   templateMonitoringOptions.className = "option-grid room-template-monitoring-options";
+  templateMonitoringOptions.appendChild(createToggle("qqNotificationsEnabled", "允许向此群发送直播、动态及其他主动通知", false).element);
   templateMonitoringOptions.appendChild(atAllLiveToggle.element);
   templateMonitoringOptions.appendChild(atAllOfflineToggle.element);
   templateMonitoringOptions.appendChild(liveNotifyToggle.element);
@@ -2706,8 +2736,11 @@ async function sendRoom(idx, type) {
   if (!confirm("确定立即向群 " + gid + " 发送 " + label + " 的" + typeLabel + "消息吗？")) return;
   try {
     showToast("正在发送...", "");
-    var result = await api("/api/rooms/" + idx + "/send", "POST", { type: type || "live" });
-    if (result.ok) {
+    var result = await api("/api/rooms/" + idx + "/send", "POST",
+      { type: type || "live", expectedRoom: roomSettingsSnapshot(room) });
+    if (result.duplicate) {
+      showToast("此消息已投递，重复请求已合并", "success");
+    } else if (result.ok) {
       if (type === "dynamic") {
         showToast("最新动态已转发到群 " + result.groupId, "success");
       } else if (type === "video") {
@@ -2733,8 +2766,8 @@ async function testSend(groupId) {
   }
   if (!confirm("确定向群 " + groupId + " 发送一条测试消息吗？")) return;
   try {
-    await api("/api/test-send", "POST", { groupId: groupId });
-    showToast("测试消息已发送到群 " + groupId, "success");
+    var result = await api("/api/test-send", "POST", { groupId: groupId });
+    showToast(result.duplicate ? "此测试消息已投递，重复请求已合并" : "测试消息已发送到群 " + groupId, "success");
   } catch (e) {
     showToast("发送失败: " + e.message, "error");
   }
@@ -3325,18 +3358,16 @@ async function saveAiReplies() {
   var anchorQQ;
   try { anchorQQ = normalizeAnchorQQInput(document.getElementById("input-ai-anchor-qq").value); }
   catch (e) { showToast(e.message, "error"); return; }
-  var anchorAutoReply = document.getElementById("toggle-ai-anchor-auto-reply").checked;
   var atReply = document.getElementById("input-ai-at-reply").value;
   var pokeReply = document.getElementById("input-ai-poke-reply").value;
   var cooldown = Number(document.getElementById("input-ai-cooldown").value);
   if (isNaN(cooldown) || cooldown < 0) cooldown = 60;
   try {
     var rules = collectAiRules();
-    var res = await api("/api/config", "POST", { aiRolePrompt: rolePrompt, aiAnchorQQ: anchorQQ, aiAnchorAutoReply: anchorAutoReply, aiAtReply: atReply, aiPokeReply: pokeReply, aiCooldownSec: cooldown, aiRules: rules });
+    var res = await api("/api/config", "POST", { aiRolePrompt: rolePrompt, aiAnchorQQ: anchorQQ, aiAtReply: atReply, aiPokeReply: pokeReply, aiCooldownSec: cooldown, aiRules: rules });
     if (res.ok) {
       currentConfig.aiRolePrompt = rolePrompt;
       currentConfig.aiAnchorQQ = anchorQQ;
-      currentConfig.aiAnchorAutoReply = anchorAutoReply;
       currentConfig.aiAtReply = atReply;
       currentConfig.aiPokeReply = pokeReply;
       currentConfig.aiCooldownSec = cooldown;
@@ -4450,6 +4481,12 @@ document.getElementById("btn-reset-template").addEventListener("click", resetTem
 document.getElementById("btn-save-offline-template").addEventListener("click", saveOfflineTemplate);
 document.getElementById("btn-reset-offline-template").addEventListener("click", resetOfflineTemplate);
 document.getElementById("toggle-enabled").addEventListener("change", toggleEnabled);
+document.getElementById("toggle-qq-send-paused")?.addEventListener("change", function (event) {
+  updateQQSendControl(event.target.checked, false);
+});
+document.getElementById("btn-clear-qq-send-blocks")?.addEventListener("click", function () {
+  if (confirm("已核对 QQ 账号和会话权限，清除停发限制并保持暂停？")) updateQQSendControl(true, true);
+});
 document.getElementById("toggle-atall-live").addEventListener("change", toggleAtAllLive);
 document.getElementById("toggle-atall-offline").addEventListener("change", toggleAtAllOffline);
 document.getElementById("toggle-offline-notify").addEventListener("change", toggleOfflineNotify);
@@ -4499,10 +4536,8 @@ document.getElementById("toggle-video-notify").addEventListener("change", toggle
 document.getElementById("toggle-video-duration").addEventListener("change", function () { toggleVideoOption("showVideoDuration", "toggle-video-duration", "已开启携带视频时长(全局默认)", "已关闭携带视频时长(全局默认)"); });
 document.getElementById("toggle-video-desc").addEventListener("change", function () { toggleVideoOption("showVideoDesc", "toggle-video-desc", "已开启携带视频简介(全局默认)", "已关闭携带视频简介(全局默认)"); });
 document.getElementById("toggle-video-cover").addEventListener("change", function () { toggleVideoOption("showVideoCover", "toggle-video-cover", "已开启携带视频封面(全局默认)", "已关闭携带视频封面(全局默认)"); });
-document.getElementById("toggle-video-cover-inline").addEventListener("change", function () { toggleVideoOption("videoCoverInline", "toggle-video-cover-inline", "封面已设为合并到信息(全局默认)", "封面已设为单独发送(全局默认)"); });
 document.getElementById("toggle-dynamic-text").addEventListener("change", function () { toggleVideoOption("showDynamicText", "toggle-dynamic-text", "已开启携带动态内容(全局默认)", "已关闭携带动态内容(全局默认)"); });
 document.getElementById("toggle-dynamic-pic").addEventListener("change", function () { toggleVideoOption("showDynamicPic", "toggle-dynamic-pic", "已开启携带动态图片(全局默认)", "已关闭携带动态图片(全局默认)"); });
-document.getElementById("toggle-dynamic-pic-inline").addEventListener("change", function () { toggleVideoOption("dynamicPicInline", "toggle-dynamic-pic-inline", "图片已设为合并到信息(全局默认)", "图片已设为单独发送(全局默认)"); });
 document.getElementById("btn-save-dynamic").addEventListener("click", saveDynamicSettings);
 // ===== 上舰监控 / 直播报告事件 =====
 document.getElementById("btn-save-guard").addEventListener("click", saveGuardSettings);

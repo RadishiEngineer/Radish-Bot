@@ -71,6 +71,7 @@ function createModerator(client, recognizeWithAi, recognizeLocally) {
   const { getImageDataUrl } = require("./image-input");
   const localRecognizer = recognizeLocally || require("./local-ocr").recognizeModerationImage;
   var warningTimes = new Map();
+  var groupWarnings = new Map();
   var activeOcr = 0, ocrWaiters = [];
 
   function providerDetails(settings) {
@@ -141,6 +142,7 @@ function createModerator(client, recognizeWithAi, recognizeLocally) {
 
   return {
     check: async function (payload, settings) {
+      var receivedAt = Date.now();
       if (!settings.moderationEnabled || !Array.isArray(payload.message)) return false;
       var words = sanitizeBlockedWords(settings.moderationBlockedWords).map(normalizeWord);
       if (!words.length) return false;
@@ -174,27 +176,68 @@ function createModerator(client, recognizeWithAi, recognizeLocally) {
       var outcome = recalled ? "已撤回" : "撤回失败，请管理员处理";
       console.log("[群管理] 群 " + payload.group_id + " 消息 " + payload.message_id + "：" + source + "命中词库，" + outcome);
 
-      // 冷却仅限制同一成员的重复警告，每条命中的消息仍然执行撤回。
+      var sendControl = client.qqOutbox?.control();
+      if (sendControl?.paused) return true;
       var now = Date.now(), key = String(payload.group_id) + ":" + String(payload.user_id || "anonymous");
       for (var entry of warningTimes) if (now - entry[1] >= 3600000) warningTimes.delete(entry[0]);
       var cooldown = Math.max(0, Math.min(3600, Number(settings.moderationWarningCooldownSec) || 0)) * 1000;
-      if (warningTimes.has(key) && now - warningTimes.get(key) < cooldown) return true;
+      var group = String(payload.group_id);
+      var previous = groupWarnings.get(group);
+      if (previous?.at < (sendControl?.resumeAfter || 0)) previous = undefined;
+      if ((recalled || previous?.failureAnnounced) && warningTimes.has(key) && now - warningTimes.get(key) < cooldown) return true;
+      var previousWarningAt = warningTimes.get(key);
+      warningTimes.set(key, now);
+      if (warningTimes.size > 5000) warningTimes.delete(warningTimes.keys().next().value);
+      if (previous && now - previous.at < 30_000 && (recalled || previous.failureAnnounced)) {
+        previous.merged++;
+        previous.failed += recalled ? 0 : 1;
+        return true;
+      }
       var template = settings.moderationWarningTemplate || DEFAULT_MODERATION_WARNING;
       var warning = String(template).replace(/\{\{(source|result|userId|groupId)\}\}/g, function (_, name) {
         return { source: source, result: outcome, userId: String(payload.user_id || "未知成员"), groupId: String(payload.group_id) }[name];
       }).slice(0, 2000);
       // 即便用户的模板没写 result，也不得把失败显示成成功。
       if (!recalled) warning = "【撤回失败，请管理员处理】\n" + warning;
+      if (previous?.merged && now - previous.at < 90_000) {
+        warning += "\n近期另有 " + previous.merged + " 条警告已合并" +
+          (previous.failed ? "，其中 " + previous.failed + " 条撤回失败，请管理员核对" : "") + "。";
+      }
       var segments = [];
       if (/^[1-9]\d{4,10}$/.test(String(payload.user_id || ""))) segments.push({ type: "at", data: { qq: String(payload.user_id) } });
       segments.push({ type: "text", data: { text: " " + warning } });
-      warningTimes.set(key, now);
-      if (warningTimes.size > 5000) warningTimes.delete(warningTimes.keys().next().value);
-      try { await client.sendGroupMsg(payload.group_id, segments); }
-      catch (e) { warningTimes.delete(key); log(payload, "警告消息发送失败"); }
+      var reservation = { at: now, merged: 0, failed: 0, failureAnnounced: !recalled };
+      groupWarnings.set(group, reservation);
+      if (groupWarnings.size > 1000) groupWarnings.delete(groupWarnings.keys().next().value);
+      var occurredAt = Number.isSafeInteger(payload.time) && payload.time > 0 ? payload.time * 1000 : receivedAt;
+      var metadata = {
+        source: "moderation", eventId: ["moderation", String(payload.message_id)],
+        occurredAt, expiresAt: Math.min(receivedAt, occurredAt) + 60_000, dedupeMs: 120_000
+      };
+      try {
+        try {
+          await client.sendGroupMsg(payload.group_id, segments, metadata);
+        } catch (error) {
+          if (error?.code !== "QQ_CAPACITY" || Date.now() + 2000 >= metadata.expiresAt) throw error;
+          await new Promise(resolve => setTimeout(resolve, 2000));
+          await client.sendGroupMsg(payload.group_id, segments, metadata);
+        }
+      } catch (error) {
+        if (["QQ_CAPACITY", "QQ_EXPIRED", "QQ_PAUSED", "QQ_UNAUTHORIZED", "QQ_STOPPED"].includes(error?.code)) {
+          if (warningTimes.get(key) === now) {
+            if (previousWarningAt === undefined) warningTimes.delete(key);
+            else warningTimes.set(key, previousWarningAt);
+          }
+          if (groupWarnings.get(group) === reservation) {
+            if (previous) groupWarnings.set(group, previous);
+            else groupWarnings.delete(group);
+          }
+        }
+        log(payload, "警告投递未确认 [" + (error?.code || "UNKNOWN") + "]");
+      }
       return true;
     }
   };
 }
 
-module.exports = { DEFAULT_MODERATION_WARNING, sanitizeBlockedWords, validateModerationSettings, safeImageUrl, safeImageFile, createModerator };
+module.exports = { DEFAULT_MODERATION_WARNING, normalizeWord, sanitizeBlockedWords, validateModerationSettings, safeImageUrl, safeImageFile, createModerator };

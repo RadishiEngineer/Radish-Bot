@@ -1,6 +1,6 @@
 # QQ 管理员模式
 
-1. 源码部署时生成至少 16 个字符的随机令牌，例如执行 `python -c "import secrets; print(secrets.token_urlsafe(32))"`。把同一个值填入 Bot 的 `.env` 中的 `ONEBOT_EVENT_TOKEN` 和 NapCat **HTTP 客户端**的 `token`。客户端上报地址为 `http://127.0.0.1:3001/onebot/event`，消息格式选择数组。保存后重启 Bot。Docker Compose 自动配置事件令牌并验证全部事件上报。
+1. 源码部署时生成至少 16 个字符的随机令牌，例如执行 `python -c "import secrets; print(secrets.token_urlsafe(32))"`。把同一个值填入 Bot 的 `.env` 中的 `ONEBOT_EVENT_TOKEN` 和 NapCat **HTTP 客户端**的 `token`。消息格式选择数组。上报地址使用 Bot 本机的回调端口，设置 `ONEBOT_EVENT_PORT=3002` 时为 `http://127.0.0.1:3002/onebot/event`。保存后重启 Bot。全部 QQ 事件都经过签名验证。Docker Compose 自动配置密钥和内部回调端口。
 2. 在 WebUI 的「监听对象 → 设置 → 管理员模式」开启模式，填写至少一个管理员 QQ 号。账号用逗号或换行分隔，最多 20 个。加入名单即允许该账号从本群查询整个 Bot 的日志和请求重启。旧配置若有多个监听对象使用同一个群号，请先为它们设置独立的群号。
 3. 在对应的 QQ 群用名单中的账号 @ 机器人，然后发送指令，例如 `@机器人 /help`。
 
@@ -18,7 +18,7 @@
 
 如果某个监听对象的管理员只需维护本群，可关闭该对象的「允许查询整个 Bot 的日志」。日志包含 Bot 的全局运行记录和其他群的处理记录，应向可以访问这些内容的账号开放。
 
-通过 API 批量保存 `rooms` 时，如果现有对象已配置管理员名单，或者请求会提交管理员设置，请先读取 `GET /api/config`，提交时带回对应的 `adminConfigRevision`。移除已配置管理员的对象同样需要当前版本号。如果其他会话先修改了相关配置，批量保存会返回 HTTP 409。
+登录 Bot 后台后才能管理 QQ 管理员设置。通过 API 批量保存 `rooms` 时，如果现有对象已配置管理员名单，或者请求会提交管理员设置，请先读取 `GET /api/config`，提交时带回对应的 `adminConfigRevision`。移除已配置管理员的对象同样需要当前版本号。如果其他会话先修改了相关配置，批量保存会返回 HTTP 409。
 
 通过 API 修改单个对象的管理员设置或删除已配置管理员的对象时，请提交 `expectedRoom`，包含当前 `uid`、`roomId`、`groupId`、`name`、`adminModeEnabled`、`adminLogsEnabled` 和 `adminQQs`。后面三个值来自该对象的 `settings`，缺省值依次为 `false`、`true` 和空字符串。
 

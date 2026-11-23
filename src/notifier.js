@@ -1,7 +1,8 @@
 "use strict";
 
 const { getBatchRoomInfo, getBatchStatusByUids, resolveUidByRoomId, isBiliUrl } = require("./bilibili");
-const { loadConfig, saveConfig, roomSetting, withConfigLock, DEFAULT_MESSAGE_TEMPLATE, DEFAULT_OFFLINE_TEMPLATE } = require("./config");
+const { loadConfig, saveConfig, roomSetting, withConfigLock, DEFAULT_MESSAGE_TEMPLATE, DEFAULT_OFFLINE_TEMPLATE,
+  CHECK_INTERVAL_MIN, CHECK_INTERVAL_MAX } = require("./config");
 
 // 预编译正则
 const { getStreamerName } = require("./streamer-name");
@@ -133,6 +134,25 @@ function canNotify(roomKey, type) {
   return true;
 }
 
+function liveNoticeSession(previous, info, observedAt, live) {
+  if (!live) return previous.sessionStartedAt || parseBiliLiveTime(previous.liveTime);
+  return (previous.liveStatus === 1 && (previous.sessionStartedAt || parseBiliLiveTime(previous.liveTime))) ||
+    previous.pendingSessionStart || parseBiliLiveTime(info.liveTime) || observedAt;
+}
+
+function liveDeliveryState(status, key, type, session) {
+  const record = status.__liveDeliveries?.[key]?.[type];
+  return record?.session === session ? record.outcome : undefined;
+}
+
+function recordLiveDelivery(status, key, type, session, outcome) {
+  if (!Number.isFinite(session) || session <= 0) return;
+  const deliveries = status.__liveDeliveries || {};
+  const group = deliveries[key] || {};
+  if (group[type]?.session > session || group[type]?.session === session && group[type].outcome === "sent") return;
+  status.__liveDeliveries = { ...deliveries, [key]: { ...group, [type]: { session, outcome } } };
+}
+
 /**
  * 直播状态轮询（按主播 UID 查询，每对象独立设置）
  * 直播信息（标题/封面/时长等）以 UID 为键存储到 config.runtime.status；
@@ -153,6 +173,10 @@ function checkLiveStatus(napcatClient, overrideConfig) {
 
 async function runLiveStatusCheck(napcatClient, overrideConfig) {
   var config = overrideConfig || loadConfig();
+  var configuredInterval = Number(config.checkInterval || process.env.CHECK_INTERVAL);
+  var pollInterval = configuredInterval >= CHECK_INTERVAL_MIN && configuredInterval <= CHECK_INTERVAL_MAX
+    ? configuredInterval : 30_000;
+  var deliveryWindow = Math.max(120_000, pollInterval + 60_000);
 
   if (!config.enabled) {
     return { checked: 0, notified: 0, errors: 0, skipped: "disabled" };
@@ -306,8 +330,8 @@ async function runLiveStatusCheck(napcatClient, overrideConfig) {
     recordLiveCheck(room, false, [0, 1, 2].includes(reportedLiveStatus) ? reportedLiveStatus : undefined);
 
     // ===== 每对象个性化设置（缺省跟随全局） =====
-    var atAllLive = roomSetting(room, "atAllLive", config) === true;
-    var atAllOffline = roomSetting(room, "atAllOffline", config) === true;
+    var atAllLive = room.settings?.atAllLive === true;
+    var atAllOffline = room.settings?.atAllOffline === true;
     var liveNotify = roomSetting(room, "liveNotify", config) !== false;
     var offlineNotify = roomSetting(room, "offlineNotify", config) === true;
     var liveTemplate = roomSetting(room, "messageTemplate", config) || DEFAULT_MESSAGE_TEMPLATE;
@@ -327,7 +351,9 @@ async function runLiveStatusCheck(napcatClient, overrideConfig) {
       observation = {
         previous: previous || {},
         isLive: pending ? previousLive : realLive,
-        pendingLive: pending ? realLive : undefined
+        pendingLive: pending ? realLive : undefined,
+        observedAt: previous?._pendingLive === realLive && previous._pendingLiveAt || Date.now(),
+        confirmedAt: Date.now()
       };
       observations.set(key, observation);
     }
@@ -346,21 +372,35 @@ async function runLiveStatusCheck(napcatClient, overrideConfig) {
     if (notifiedMap[notifyKey] === undefined && prevStatus.liveNotified) {
       liveNotified = true;
     }
+    if (isLive && prevStatus.liveStatus === 0) liveNotified = false;
 
     // 消息中的房间号：优先当前真实房间号，其次缓存/旧值
     var roomIdForMsg = roomInfo.roomId || prevStatus.roomId || room.roomId || "";
     var urlForMsg = roomIdForMsg ? "https://live.bilibili.com/" + roomIdForMsg : roomInfo.url;
+    var previousSession = status[key]?.pendingSessionStart
+      ? { ...prevStatus, pendingSessionStart: status[key].pendingSessionStart } : prevStatus;
+    var sessionKey = liveNoticeSession(previousSession, roomInfo, observation.observedAt, isLive);
+    var liveObservedAt = prevStatus.liveStatus === 1 && prevStatus.liveObservedAt || observation.observedAt;
+    var offlineObservedAt = prevStatus.offlineObservedAt || observation.observedAt;
+    var liveConfirmedAt = prevStatus.liveStatus === 1 && prevStatus.liveConfirmedAt || observation.confirmedAt;
+    var offlineConfirmedAt = prevStatus.liveStatus === 0 && prevStatus.offlineConfirmedAt || observation.confirmedAt;
+    var liveDeadline = liveConfirmedAt + deliveryWindow;
+    var offlineDeadline = offlineConfirmedAt + deliveryWindow;
+    if (isLive && liveDeliveryState(status, notifyKey, "live", sessionKey)) liveNotified = true;
+    if (isLive && liveNotified && prevStatus.liveStatus === 1 && !prevStatus.liveNoticeTracked) {
+      if (!status.__legacyLive || typeof status.__legacyLive !== "object") status.__legacyLive = Object.create(null);
+      status.__legacyLive[notifyKey] = sessionKey;
+    } else if (!isLive && status.__legacyLive) {
+      delete status.__legacyLive[notifyKey];
+    }
 
     // ===== 开播检测（通知开启时只发一次；关闭时仍记录本轮状态） =====
     if (isLive && !liveNotified) {
-      if (!liveNotify || !room.groupId || !napcatClient) {
+      if (!liveNotify || !room.groupId || !napcatClient || Date.now() >= liveDeadline) {
         // 关闭开播通知时仍记录本轮开播，避免中途重新开启后补发，也保留下播检测；
         // 无群可发/无发送客户端时同样仅记录（无处发送，不能反复重试）。
         liveNotified = true;
       } else if (globalSendCount < MAX_SENDS_PER_CYCLE && canNotify(notifyKey, "live")) {
-        console.log("[Notifier] " + (room.name ? "「" + room.name + "」" : "") + "主播(UID " + uid +
-          "，房间 " + roomIdForMsg + ") 开播了: " + roomInfo.title + " -> 通知群 " + room.groupId);
-
         var liveMsg = buildMessageFromTemplate(liveTemplate, {
           title: roomInfo.title,
           url: urlForMsg,
@@ -370,33 +410,46 @@ async function runLiveStatusCheck(napcatClient, overrideConfig) {
         }, atAllLive);
 
         try {
-          await napcatClient.sendGroupMsg(room.groupId, liveMsg);
-          console.info("[Notifier] 已发送开播提醒（UID " + uid + "，房间 " + roomIdForMsg + "，群 " + room.groupId + "）");
-          notified++;
-          globalSendCount++;
+          if (!overrideConfig && (prevStatus.liveStatus !== 1 || !prevStatus.sessionStartedAt) &&
+              !status[key]?.pendingSessionStart && !observation.sessionPrepared) {
+            status[key] = { ...prevStatus, pendingSessionStart: sessionKey };
+            config.runtime.status = status;
+            saveConfig(config, { strict: true });
+            observation.sessionPrepared = true;
+          }
+          var liveDelivery = await napcatClient.sendGroupMsg(room.groupId, liveMsg, {
+            source: "live", room, eventId: ["live", uid, sessionKey],
+            occurredAt: Math.min(sessionKey, liveObservedAt), expiresAt: liveDeadline
+          });
+          recordLiveDelivery(status, notifyKey, "live", sessionKey, "sent");
+          if (!liveDelivery?.duplicate) {
+            console.info("[Notifier] 已发送开播提醒（UID " + uid + "，房间 " + roomIdForMsg + "，群 " + room.groupId + "）");
+            notified++;
+            globalSendCount++;
+          }
           liveNotified = true;
         } catch (e) {
-          errors++;
-          console.error("[Notifier] 开播提醒发送失败（" + (room.name || "UID " + uid) + " -> 群 " + room.groupId + "）: " +
-            (e && e.message ? e.message : "未知错误"));
-          // 发送失败则清除冷却，下轮自动重试，避免通知永久丢失
-          delete _lastNotifyTime[notifyKey + ":live"];
+          if (e?.code === "QQ_UNKNOWN") recordLiveDelivery(status, notifyKey, "live", sessionKey, "unknown");
+          liveNotified = e?.code !== "QQ_CAPACITY";
+          if (!liveNotified) delete _lastNotifyTime[notifyKey + ":live"];
+          if (!["QQ_PAUSED", "QQ_EXPIRED", "QQ_UNAUTHORIZED", "QQ_STOPPED"].includes(e?.code)) {
+            errors++;
+            console.warn("[Notifier] 开播通知未确认，UID %s 群 %s [%s]", uid, room.groupId, e?.code || "UNKNOWN");
+          }
         }
       }
       // 本轮发送预算已用尽（监听对象过多、同一时刻多人开播）：
       // 保持"未通知"，下一轮预算恢复后继续发送，避免通知被静默丢弃。
-    } else if (!isLive && liveNotified) {
+    } else if (!isLive && (liveNotified || prevStatus.liveStatus === 1)) {
       // ===== 下播检测：已开播已通知 -> 现在下播了，发送下播通知并重置 =====
       // 供粉丝动态板在周日直播结束时立即补发周报使用；不依赖下播通知是否开启。
       if (prevStatus.liveStatus === 1) liveEnded.push({ uid: uid, groupId: room.groupId, roomKey: notifyKey });
-      if (!offlineNotify || !room.groupId || !napcatClient) {
+      if (!offlineNotify || !room.groupId || !napcatClient || Date.now() >= offlineDeadline ||
+          liveDeliveryState(status, notifyKey, "offline", sessionKey)) {
         // 未开启下播通知（或无群可发）：下播时也重置状态，恢复开播监控
         liveNotified = false;
       } else if (globalSendCount < MAX_SENDS_PER_CYCLE && canNotify(notifyKey, "offline")) {
         var duration = formatDuration(prevStatus.liveTime);
-        console.log("[Notifier] " + (room.name ? "「" + room.name + "」" : "") + "主播(UID " + uid +
-          "，房间 " + roomIdForMsg + ") 下播了, 时长: " + duration + " -> 通知群 " + room.groupId);
-
         var offlineMsg = buildMessageFromTemplate(offlineTemplate, {
           title: prevStatus.title || roomInfo.title || "未知标题",
           url: prevStatus.url || urlForMsg,
@@ -407,17 +460,26 @@ async function runLiveStatusCheck(napcatClient, overrideConfig) {
         }, atAllOffline);
 
         try {
-          await napcatClient.sendGroupMsg(room.groupId, offlineMsg);
-          console.info("[Notifier] 已发送下播提醒（UID " + uid + "，房间 " + roomIdForMsg + "，群 " + room.groupId + "）");
-          notified++;
-          globalSendCount++;
+          var offlineDelivery = await napcatClient.sendGroupMsg(room.groupId, offlineMsg, {
+            source: "offline", room, eventId: ["offline", uid, sessionKey],
+            occurredAt: offlineObservedAt,
+            expiresAt: offlineDeadline
+          });
+          recordLiveDelivery(status, notifyKey, "offline", sessionKey, "sent");
+          if (!offlineDelivery?.duplicate) {
+            console.info("[Notifier] 已发送下播提醒（UID " + uid + "，房间 " + roomIdForMsg + "，群 " + room.groupId + "）");
+            notified++;
+            globalSendCount++;
+          }
           liveNotified = false;
         } catch (e) {
-          errors++;
-          console.error("[Notifier] 下播通知发送失败（" + (room.name || "UID " + uid) + " -> 群 " + room.groupId + "）: " +
-            (e && e.message ? e.message : "未知错误"));
-          // 发送失败则保持已通知状态、清除冷却，下轮重试
-          delete _lastNotifyTime[notifyKey + ":offline"];
+          if (e?.code === "QQ_UNKNOWN") recordLiveDelivery(status, notifyKey, "offline", sessionKey, "unknown");
+          liveNotified = e?.code === "QQ_CAPACITY";
+          if (liveNotified) delete _lastNotifyTime[notifyKey + ":offline"];
+          if (!["QQ_PAUSED", "QQ_EXPIRED", "QQ_UNAUTHORIZED", "QQ_STOPPED"].includes(e?.code)) {
+            errors++;
+            console.warn("[Notifier] 下播通知未确认，UID %s 群 %s [%s]", uid, room.groupId, e?.code || "UNKNOWN");
+          }
         }
       }
       // 本轮发送预算已用尽：保持已通知状态，下一轮预算恢复后重试下播通知。
@@ -431,6 +493,15 @@ async function runLiveStatusCheck(napcatClient, overrideConfig) {
     status[key] = {
       liveStatus: isLive ? 1 : 0,   // 存"有效状态"（防抖后），供下轮对比
       _pendingLive: observation.pendingLive,  // 防抖挂起标记（undefined 时 JSON 自动省略）
+      _pendingLiveAt: observation.pendingLive === undefined ? undefined : observation.observedAt,
+      pendingSessionStart: observation.pendingLive === true ? previousSession.pendingSessionStart : undefined,
+      sessionStartedAt: observation.pendingLive === true ? prevStatus.sessionStartedAt
+        : Number.isFinite(sessionKey) ? sessionKey : undefined,
+      liveNoticeTracked: true,
+      liveObservedAt: isLive ? liveObservedAt : undefined,
+      liveConfirmedAt: isLive ? liveConfirmedAt : undefined,
+      offlineObservedAt: isLive ? undefined : offlineObservedAt,
+      offlineConfirmedAt: isLive ? undefined : offlineConfirmedAt,
       title: (keepLastLive && prevStatus.title) || roomInfo.title || prevStatus.title || "",
       cover: (keepLastLive && prevStatus.cover) || roomInfo.cover || prevStatus.cover || "",
       url: urlForMsg,
@@ -461,6 +532,9 @@ module.exports = {
   buildLiveMessage: buildLiveMessage,
   buildMessageFromTemplate: buildMessageFromTemplate,
   checkLiveStatus: checkLiveStatus,
+  liveNoticeSession: liveNoticeSession,
+  liveDeliveryState: liveDeliveryState,
+  recordLiveDelivery: recordLiveDelivery,
   formatDuration: formatDuration,
   parseBiliLiveTime: parseBiliLiveTime
 };

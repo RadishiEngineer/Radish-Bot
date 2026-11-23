@@ -116,6 +116,32 @@ var fixedNow = new Date("2026-09-16T12:00:00+08:00"); // 周三，避开周日�
   assert.strictEqual(milestoneSends.length, 1, "已庆祝的里程碑不重复发送");
   console.log("logic-fixes: milestone retry passed");
 
+  const settings = followerConfig.rooms[0].settings;
+  settings.followerMilestones.push(1100);
+  settings.followerBoardEnabled = true;
+  settings.followerBoardTemplate = "周报 {{name}} {{change}}";
+  followerConfig.runtime.status = { "101": { liveStatus: 0 } };
+  const sunday = new Date("2026-09-20T22:00:00+08:00");
+  const attempted = [];
+  const busy = {
+    async sendGroupMsg(groupId, segments, metadata) {
+      attempted.push({ eventId: metadata.eventId, at: metadata.occurredAt, text: segments[0].data.text });
+      if (attempted.length <= 2) throw Object.assign(new Error("queue full"), { code: "QQ_CAPACITY" });
+    }
+  };
+  fansValue = 1150;
+  assert.equal((await checkFollowers(busy, followerConfig, sunday)).notified, 0);
+  const roomState = Object.values(followerConfig.runtime.followers.rooms)[0];
+  assert.deepStrictEqual(roomState.sentMilestones, [1000]);
+  assert.equal(roomState.weeklySentWeek, undefined);
+  fansValue = 1200;
+  assert.equal((await checkFollowers(busy, followerConfig, new Date(+sunday + 300_000))).notified, 2);
+  assert.deepStrictEqual(attempted[0], attempted[2], "retry preserves milestone key, timestamp, and measurement");
+  assert.deepStrictEqual(attempted[1].eventId, attempted[3].eventId);
+  assert.equal(attempted[1].at, attempted[3].at);
+  assert.deepStrictEqual(roomState.sentMilestones, [1000, 1100]);
+  assert.equal(roomState.weeklySentWeek, "2026-09-20");
+
   // ===== 3. 上舰去重：V2（num 在 pay_info.num）+ GUARD_BUY（顶层 num）只发一条 =====
   const { createGuardMonitor } = require("../src/guard-monitor");
   var guardConfig = {

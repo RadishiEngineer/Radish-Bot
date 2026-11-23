@@ -184,7 +184,7 @@ async function main() {
     assert.match(allowedLogs, /AI 兜底识别完成/);
     assert.match(allowedLogs, /文字 4 字，画面描述 7 字；未命中屏蔽词，保留消息/);
     assert.strictEqual(deleted.length, 2, "AI 未命中时仍输出识别结果但不撤回");
-    assert.strictEqual(sent.length, 2, "AI 未命中时不向群发送警告");
+    assert.strictEqual(sent.length, 1, "同群密集命中合并警告，AI 未命中不发送");
     mode = "empty";
     const emptyLogs = await handleWithLogs();
     assert.match(emptyLogs, /AI 兜底识别失败（耗时 \d+ ms）：图像识别未返回可用文字或画面描述；已跳过该图片/);
@@ -213,14 +213,16 @@ async function main() {
     client.getImage = async file => { assert.strictEqual(file, cachedFile); cacheCalls++; return { file: cachedPath, url: image }; };
     mode = "image-download"; ocrWorks = false;
     configStore.saveConfig(config);
-    const apiToken = "image-retry-api-test-token", eventToken = "image-retry-event-test-token";
-    const web = http.createServer(createWebApp(client, { token: apiToken, onebotEventToken: eventToken }).app);
+    const eventToken = "image-retry-event-test-token";
+    const web = http.createServer(createWebApp(client, { eventToken }).app);
     await new Promise(resolve => web.listen(0, "127.0.0.1", resolve));
     try {
       var beforeHttp = deleted.length, beforeHttpModel = calls.length;
       var incoming = event(); incoming.message[0].data.file = cachedFile;
+      const body = JSON.stringify(incoming);
+      const signature = "sha1=" + crypto.createHmac("sha1", eventToken).update(body).digest("hex");
       const response = await fetch("http://127.0.0.1:" + web.address().port + "/onebot/event", {
-        method: "POST", headers: { "Content-Type": "application/json", "X-OneBot-Token": eventToken }, body: JSON.stringify(incoming)
+        method: "POST", headers: { "Content-Type": "application/json", "X-Signature": signature }, body
       });
       assert.strictEqual(response.status, 200);
       for (var wait = 0; wait < 100 && deleted.length === beforeHttp; wait++) await new Promise(resolve => setTimeout(resolve, 10));

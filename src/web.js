@@ -7,13 +7,16 @@ const { loadConfig, saveConfig, withConfigLock, DEFAULT_MESSAGE_TEMPLATE, DEFAUL
 const { scrapeRecentDrinks } = require("./drink-scraper");
 const { scrapeRecentMeals } = require("./meal-scraper");
 const { resolveStreamerName } = require("./streamer-name");
-const { checkLiveStatus, buildMessageFromTemplate, formatDuration } = require("./notifier");
+const { checkLiveStatus, buildMessageFromTemplate, formatDuration, liveNoticeSession,
+  liveDeliveryState, recordLiveDelivery } = require("./notifier");
 const { buildFollowerMessage } = require("./followers");
 const { createEventHandler } = require("./events");
 const { parseAnchorQQs, qqId } = require("./ai-conversation");
 const { parseAdminCommand, isRoomAdmin } = require("./admin-commands");
 const { registerUpdateRoutes, equalSecret } = require("./update-control");
 const { createHash, createHmac, timingSafeEqual } = require("node:crypto");
+const { BlockList, isIP } = require("node:net");
+const { QQSendError } = require("./qq-outbox");
 const { DEFAULT_MODERATION_WARNING, validateModerationSettings, safeImageUrl, safeImageFile } = require("./moderation");
 const { createDynamicsMonitor } = require("./dynamics");
 const { getRoomInfo, getRoomInfoByUid, getMasterInfo, getFollowerCount, isValidId, isBiliUrl, retryOnRateLimit } = require("./bilibili");
@@ -23,7 +26,14 @@ const dns = require("dns");
 const { createBiliAuthManager } = require("./bili-auth");
 const { registerBiliAuthRoutes } = require("./bili-auth-web");
 const { sanitizeBiliAuth } = require("./config");
-const { DANMU_AI_SETTING_KEYS, sanitizeDanmuAiSettings } = require("./config");
+const { DANMU_AI_SETTING_KEYS, sanitizeDanmuAiSettings, qqTestGroups } = require("./config");
+
+const eventPeers = new BlockList();
+for (const [address, bits] of [["127.0.0.0", 8], ["10.0.0.0", 8], ["172.16.0.0", 12], ["192.168.0.0", 16]]) {
+  eventPeers.addSubnet(address, bits, "ipv4");
+}
+eventPeers.addAddress("::1", "ipv6");
+eventPeers.addSubnet("fc00::", 7, "ipv6");
 
 const _proxyAgent = new https.Agent({ keepAlive: true, maxSockets: 5, timeout: 15000 });
 
@@ -127,12 +137,19 @@ function validateRoomSettings(settings) {
       (settings.adminLogsEnabled !== undefined && typeof settings.adminLogsEnabled !== "boolean")) {
     return "管理员模式开关格式无效";
   }
+  for (const key of ["qqNotificationsEnabled", "aiPokeEnabled"]) {
+    if (settings[key] !== undefined && typeof settings[key] !== "boolean") return "QQ 发信开关须为布尔值";
+  }
   if (settings.adminModeEnabled === true && !accounts.length) return "启用管理员模式时须填写至少一个管理员 QQ";
   return "";
 }
 
 var ROOM_IDENTITY_FIELDS = ["uid", "roomId", "groupId", "name"];
 var ROOM_ADMIN_FIELDS = ["adminModeEnabled", "adminLogsEnabled", "adminQQs"];
+function changesRoomBinding(current, changes) {
+  return ["uid", "roomId", "groupId"].some(key => changes[key] !== undefined &&
+    String(changes[key] || "").trim() !== String(current[key] || ""));
+}
 function adminConfigRevision(config) {
   var rooms = config.rooms.map(function (room) {
     return [room.groupId, room.uid, room.roomId, room.settings?.adminModeEnabled === true,
@@ -275,6 +292,10 @@ setInterval(function () {
 
 // ===== 统一错误响应（不泄漏内部细节） =====
 function safeError(res, e) {
+  if (e instanceof QQSendError) {
+    var status = e.code === "QQ_UNKNOWN" ? 409 : e.code === "QQ_UNAUTHORIZED" ? 403 : 503;
+    return res.status(status).json({ ok: false, code: e.code, error: e.message });
+  }
   // 始终返回通用错误消息，不暴露任何内部细节
   res.status(500).json({ ok: false, error: "操作失败" });
 }
@@ -360,11 +381,11 @@ setInterval(function () {
 const _uidRoomInfoCache = new Map();
 const UID_CACHE_TTL = 30000;
 
-async function getCachedRoomInfoByUid(uid) {
+async function getCachedRoomInfoByUid(uid, fresh = false) {
   var key = String(uid);
   var cached = _uidRoomInfoCache.get(key);
   var now = Date.now();
-  if (cached && (now - cached.ts) < UID_CACHE_TTL) {
+  if (!fresh && cached && (now - cached.ts) < UID_CACHE_TTL) {
     return cached.info;
   }
   var info = await retryOnRateLimit(function () { return getRoomInfoByUid(key); }, 6);
@@ -465,8 +486,14 @@ function createWebApp(napcatClient, opts) {
   var eventToken = String(opts.eventToken ?? process.env.ONEBOT_EVENT_TOKEN ?? "").trim();
   var canAuthenticateEvents = eventToken.length >= 16;
   var dashboardPassword = opts.dashboardPassword;
+  var testGroups = opts.testGroups || qqTestGroups();
   var authenticatedEvent = Symbol("authenticatedOneBotEvent");
+  var authenticatedAdmin = Symbol("authenticatedWebAdmin");
   function isEventPath(req) { return /^\/onebot\/event\/?$/i.test(req.path); }
+  function requireAdmin(req, res, next) {
+    if (req[authenticatedAdmin]) return next();
+    return res.status(403).json({ ok: false, error: "QQ 发信管理需要登录 Bot 后台，请配置 STREAM_ROBOT_WEBUI_PASSWORD" });
+  }
   function publicAdminSettings(config) {
     return {
       adminCommandsEnabled: config.adminCommandsEnabled !== false,
@@ -492,12 +519,30 @@ function createWebApp(napcatClient, opts) {
       if (isEventPath(req) || /^\/api\/update\/(health|status|apply)\/?$/i.test(req.path)) return next();
       var authorization = /^Basic ([A-Za-z0-9+/=]+)$/i.exec(req.headers.authorization || "");
       var credential = authorization ? Buffer.from(authorization[1], "base64").toString("utf8") : "";
-      if (equalSecret(credential, "admin:" + dashboardPassword)) return next();
+      if (equalSecret(credential, "admin:" + dashboardPassword)) {
+        req[authenticatedAdmin] = true;
+        return next();
+      }
       res.setHeader("WWW-Authenticate", 'Basic realm="Stream Robot", charset="UTF-8"');
       res.setHeader("Cache-Control", "no-store");
       res.status(401).send("Stream Robot 管理后台需要登录。");
     });
   }
+  app.use(function (req, res, next) {
+    if (!isEventPath(req)) return next();
+    if (opts.eventPort && req.socket.localPort !== opts.eventPort) return res.status(404).end();
+    if (req.method !== "POST") return next();
+    if (!canAuthenticateEvents) return res.status(503).json({ status: "event_callback_disabled" });
+    var peer = String(req.socket.remoteAddress || "").replace(/^::ffff:/i, "");
+    var family = isIP(peer);
+    if (!family || !eventPeers.check(peer, family === 6 ? "ipv6" : "ipv4")) {
+      return res.status(403).json({ status: "untrusted_peer" });
+    }
+    if (!/^sha1=[a-f0-9]{40}$/i.test(String(req.headers["x-signature"] || ""))) {
+      return res.status(403).json({ status: "invalid_signature" });
+    }
+    return next();
+  });
   app.use(express.json({
     limit: "256kb",
     verify: function (req, res, bytes) {
@@ -652,22 +697,22 @@ function createWebApp(napcatClient, opts) {
     return out;
   }
 
-  var dynamicsMonitor = createDynamicsMonitor(napcatClient, loadConfig);
+  var dynamicsMonitor = opts.dynamicsMonitor || createDynamicsMonitor(napcatClient, loadConfig);
   var eventHandler = createEventHandler(napcatClient, loadConfig, dynamicsMonitor, saveConfig, opts.adminCommands);
 
   app.post("/onebot/event", function (req, res) {
-    var eventBody = sanitizeEventBody(req.body);
-    if (!eventRateLimit(req, res, eventBody)) return;
-    if (dashboardPassword && req[authenticatedEvent] !== true) {
+    if (req[authenticatedEvent] !== true) {
       return res.status(403).json({ status: "invalid_signature" });
     }
+    var eventBody = sanitizeEventBody(req.body);
+    if (!eventRateLimit(req, res, eventBody)) return;
     if (!eventBody) {
       return res.status(400).json({ status: "bad_request" });
     }
     // handle 返回 Promise：不兜底的话链内未捕获异常会成为 unhandledRejection
     // （Node ≥15 默认终止进程）
     Promise.resolve().then(function () {
-      return eventHandler.handle(eventBody, req[authenticatedEvent] === true);
+      return eventHandler.handle(eventBody, true);
     }).catch(function (e) {
       console.error("[OneBot] 事件处理异常: " + (e && e.message ? e.message : "未知错误"));
     });
@@ -688,6 +733,8 @@ function createWebApp(napcatClient, opts) {
       atAllLive: config.atAllLive,
       atAllOffline: config.atAllOffline,
       enabled: config.enabled,
+      qqSendControl: napcatClient?.qqOutbox?.status() || null,
+      qqSendAdmin: req[authenticatedAdmin] === true,
       liveNotify: config.liveNotify !== false,
       offlineNotify: config.offlineNotify || false,
       aiEnabled: config.aiEnabled || false,
@@ -702,7 +749,7 @@ function createWebApp(napcatClient, opts) {
       aiPokeReply: config.aiPokeReply || "",
       aiRolePrompt: config.aiRolePrompt || "",
       aiAnchorQQ: config.aiAnchorQQ || "",
-      aiAnchorAutoReply: config.aiAnchorAutoReply !== false,
+      aiAnchorAutoReply: false,
       aiCooldownSec: config.aiCooldownSec !== undefined ? config.aiCooldownSec : 60,
       todayMealEnabled: config.todayMealEnabled !== false,
       todayMealCooldownSec: config.todayMealCooldownSec !== undefined ? config.todayMealCooldownSec : 3,
@@ -773,27 +820,36 @@ function createWebApp(napcatClient, opts) {
     if (status.__notified && typeof status.__notified === "object") {
       delete status.__notified[String(room.uid) + "@" + String(room.groupId || "")];
     }
+    if (status.__legacyLive && typeof status.__legacyLive === "object") {
+      delete status.__legacyLive[String(room.uid) + "@" + String(room.groupId || "")];
+    }
+    if (status.__liveDeliveries && typeof status.__liveDeliveries === "object") {
+      delete status.__liveDeliveries[String(room.uid) + "@" + String(room.groupId || "")];
+    }
   }
 
   apiRouter.post("/config", function (req, res) {
     return withConfigLock(function () {
     try {
       var body = req.body || {};
+      if (!req[authenticatedAdmin] && Array.isArray(body.rooms) &&
+          body.rooms.some(room => room?.settings?.qqNotificationsEnabled === true)) {
+        return res.status(403).json({ ok: false, error: "授权 QQ 主动通知需要登录 Bot 后台" });
+      }
       var identityError = validateRoomAiSettings(body);
       if (identityError) return res.status(400).json({ ok: false, error: identityError });
       var stored = loadConfig();
       var replacingRooms = Array.isArray(body.rooms);
       var changesGlobalAdmin = typeof body.adminCommandsEnabled === "boolean" || typeof body.adminRebootEnabled === "boolean";
+      var protectsBulkAdmin = replacingRooms && (body.rooms.some(includesRoomAdminSettings) || stored.rooms.some(includesRoomAdminSettings));
+      var changesBulkAdmin = replacingRooms && (body.adminConfigRevision !== undefined || protectsBulkAdmin || changesGlobalAdmin);
+      if (!req[authenticatedAdmin] && (changesGlobalAdmin || protectsBulkAdmin)) return requireAdmin(req, res);
       var expectedAdmin = body.expectedAdminSettings;
       if ((expectedAdmin !== undefined || (changesGlobalAdmin && !replacingRooms)) && (!expectedAdmin ||
           expectedAdmin.adminCommandsEnabled !== (stored.adminCommandsEnabled !== false) ||
           expectedAdmin.adminRebootEnabled !== (stored.adminRebootEnabled !== false))) {
         return res.status(409).json({ ok: false, error: "管理员指令设置已更改，请刷新页面后重试" });
       }
-      var changesBulkAdmin = replacingRooms && (body.adminConfigRevision !== undefined ||
-        body.rooms.some(includesRoomAdminSettings) || stored.rooms.some(function (room) {
-          return room.settings?.adminModeEnabled === true || !!room.settings?.adminQQs;
-        }) || changesGlobalAdmin);
       if (changesBulkAdmin && body.adminConfigRevision !== adminConfigRevision(stored)) {
         return res.status(409).json({ ok: false, error: "管理员配置已变更，请重新读取当前配置后再批量保存" });
       }
@@ -1052,6 +1108,10 @@ function createWebApp(napcatClient, opts) {
   apiRouter.post("/rooms", async function (req, res) {
     try {
       var body = req.body || {};
+      if (!req[authenticatedAdmin] && includesRoomAdminSettings(body)) return requireAdmin(req, res);
+      if (!req[authenticatedAdmin] && body.settings?.qqNotificationsEnabled === true) {
+        return res.status(403).json({ ok: false, error: "授权 QQ 主动通知需要登录 Bot 后台" });
+      }
       var settingsError = validateRoomSettings(body.settings);
       if (settingsError) return res.status(400).json({ ok: false, error: settingsError });
       var uid = String(body.uid || "").trim();
@@ -1138,6 +1198,7 @@ function createWebApp(napcatClient, opts) {
         var expectedRoom = req.body?.expectedRoom;
         if (expectedRoom !== undefined && !matchesRoomSnapshot(stored.rooms[idx], expectedRoom)) return changedRoom(res);
         if (idx >= stored.rooms.length) return res.status(404).json({ ok: false, error: "监听对象不存在" });
+        if (!req[authenticatedAdmin] && includesRoomAdminSettings(stored.rooms[idx])) return requireAdmin(req, res);
         if (stored.rooms[idx].settings?.adminQQs && !hasRoomAdminSnapshot(expectedRoom)) return changedRoom(res);
         var config = { ...stored, rooms: stored.rooms.slice(), runtime: structuredClone(stored.runtime) };
         var room = config.rooms[idx];
@@ -1162,6 +1223,13 @@ function createWebApp(napcatClient, opts) {
       if (idx >= config.rooms.length) return res.status(404).json({ ok: false, error: "监听对象不存在" });
       var body = req.body || {};
       var room = config.rooms[idx];
+      if (!req[authenticatedAdmin] && (includesRoomAdminSettings(body) ||
+          includesRoomAdminSettings(room) && (changesRoomBinding(room, body) ||
+            body.settings !== undefined && hasRoomAdminSnapshot(body.expectedRoom)))) return requireAdmin(req, res);
+      if (!req[authenticatedAdmin] && (body.settings?.qqNotificationsEnabled === true ||
+          room.settings?.qqNotificationsEnabled === true && changesRoomBinding(room, body))) {
+        return res.status(403).json({ ok: false, error: "授权 QQ 主动通知需要登录 Bot 后台" });
+      }
       var original = {};
       ROOM_IDENTITY_FIELDS.forEach(function (key) { original[key] = String(room[key] || ""); });
       if (body.expectedRoom !== undefined && !matchesRoomSnapshot(room, body.expectedRoom)) return changedRoom(res);
@@ -1234,6 +1302,10 @@ function createWebApp(napcatClient, opts) {
         var latest = loadConfig();
         var current = latest.rooms[idx];
         if (current !== room || !matchesRoomSnapshot(current, original)) return changedRoom(res);
+        if (!req[authenticatedAdmin] && changesRoomBinding(current, next) &&
+            (includesRoomAdminSettings(current) || current.settings?.qqNotificationsEnabled === true)) {
+          return requireAdmin(req, res);
+        }
         if (body.groupId !== undefined && groupTaken(latest.rooms)) {
           return res.status(400).json({ ok: false, error: "该QQ群号已被其他监听对象使用" });
         }
@@ -1245,6 +1317,10 @@ function createWebApp(napcatClient, opts) {
           for (var key of ROOM_ADMIN_FIELDS) {
             if (Object.hasOwn(current.settings || {}, key)) next.settings[key] = current.settings[key];
           }
+        }
+        if (String(next.groupId || "") !== original.groupId) {
+          next.settings = { ...next.settings };
+          for (const key of ["qqNotificationsEnabled", "atAllLive", "atAllOffline"]) delete next.settings[key];
         }
         if (next.settings?.adminModeEnabled === true && groupTaken(latest.rooms)) {
           return res.status(400).json({ ok: false, error: "启用管理员模式前，请为该监听对象设置独立的 QQ 群号" });
@@ -1538,7 +1614,20 @@ function createWebApp(napcatClient, opts) {
     }
   });
 
-  apiRouter.post("/check", async function (req, res) {
+  apiRouter.post("/qq-send-control", requireAdmin, function (req, res) {
+    try {
+      if (typeof req.body?.paused !== "boolean" || (req.body.clearBlocks !== undefined &&
+          (req.body.clearBlocks !== true || req.body.paused !== true))) {
+        return res.status(400).json({ ok: false, error: "解除发信限制前须保持暂停" });
+      }
+      if (!napcatClient?.qqOutbox) return res.status(503).json({ ok: false, error: "QQ 发信服务不可用" });
+      res.json({ ok: true, ...napcatClient.qqOutbox.setPaused(req.body.paused, req.body.clearBlocks) });
+    } catch (e) {
+      safeError(res, e);
+    }
+  });
+
+  apiRouter.post("/check", requireAdmin, async function (req, res) {
     try {
       // 检查直播状态
       var result = await checkLiveStatus(napcatClient);
@@ -1560,7 +1649,7 @@ function createWebApp(napcatClient, opts) {
   });
 
   // ===== 手动转发最新动态 =====
-  apiRouter.post("/forward-dynamics", async function (req, res) {
+  apiRouter.post("/forward-dynamics", requireAdmin, async function (req, res) {
     try {
       var result = await dynamicsMonitor.checkAndForward();
       res.json({
@@ -1575,22 +1664,27 @@ function createWebApp(napcatClient, opts) {
     }
   });
 
-  apiRouter.post("/test-send", async function (req, res) {
+  apiRouter.post("/test-send", requireAdmin, async function (req, res) {
     try {
       var groupId = validateGroupId(req.body && req.body.groupId);
       if (!groupId) return res.status(400).json({ ok: false, error: "缺少有效群号" });
+      if (!testGroups.has(String(groupId)) && !loadConfig().rooms.some(room => String(room.groupId) === String(groupId))) {
+        return res.status(403).json({ ok: false, error: "该 QQ 群未配置为监听群或测试群" });
+      }
       if (!napcatClient) return res.status(500).json({ ok: false, error: "NapCat 客户端未初始化" });
       var testMsg = [{ type: "text", data: { text: "【测试消息】哔哩哔哩开播提醒机器人已连接成功\n这是一条来自 Stream-Robot 的测试消息。" } }];
-      await napcatClient.sendGroupMsg(groupId, testMsg);
-      res.json({ ok: true });
+      var delivery = await napcatClient.sendGroupMsg(groupId, testMsg,
+        { source: "web-test", eventId: "web-test", dedupeMs: 60_000 });
+      res.json({ ok: true, duplicate: delivery?.duplicate === true });
     } catch (e) {
       safeError(res, e);
     }
   });
 
   // ===== 立即发送（按监听对象序号 + 类型：live / offline / dynamic） =====
-  apiRouter.post("/rooms/:idx/send", async function (req, res) {
+  apiRouter.post("/rooms/:idx/send", requireAdmin, async function (req, res) {
     try {
+      var requestedAt = Date.now();
       var idx = Number(req.params.idx);
       if (!isFinite(idx) || idx < 0 || Math.floor(idx) !== idx) {
         return res.status(400).json({ ok: false, error: "无效的对象序号" });
@@ -1599,33 +1693,101 @@ function createWebApp(napcatClient, opts) {
       var config = loadConfig();
       if (idx >= config.rooms.length) return res.status(404).json({ ok: false, error: "监听对象不存在" });
       var room = config.rooms[idx];
+      if (req.body?.expectedRoom !== undefined && !matchesRoomSnapshot(room, req.body.expectedRoom)) return changedRoom(res);
       if (!room.groupId) return res.status(400).json({ ok: false, error: "该对象未配置QQ群号" });
       var type = String((req.body && req.body.type) || "live");
+      if (!["live", "offline", "dynamic", "video"].includes(type)) {
+        return res.status(400).json({ ok: false, error: "无效的消息类型" });
+      }
 
       // ===== 最新动态：转发该主播最新一条动态（计入去重记录） =====
       if (type === "dynamic") {
-        var dynRes = await dynamicsMonitor.forwardLatestForRoom(room);
+        var dynRes = await dynamicsMonitor.forwardLatestForRoom(room, requestedAt);
         if (!dynRes.ok) return res.json({ ok: false, error: dynRes.message || "动态转发失败" });
         console.info("[WebUI] 手动转发最新动态: uid=" + (dynRes.uid || room.uid) + " 群" + room.groupId);
-        return res.json({ ok: true, type: "dynamic", groupId: room.groupId, dynamic: dynRes.dynamic || null });
+        return res.json({ ok: true, duplicate: !!dynRes.duplicate, type: "dynamic", groupId: room.groupId, dynamic: dynRes.dynamic || null });
       }
 
       // ===== 最新投稿：转发该主播最新一条视频投稿（计入去重记录） =====
       if (type === "video") {
-        var videoRes = await dynamicsMonitor.forwardLatestVideoForRoom(room);
+        var videoRes = await dynamicsMonitor.forwardLatestVideoForRoom(room, requestedAt);
         if (!videoRes.ok) return res.json({ ok: false, error: videoRes.message || "投稿转发失败" });
         console.info("[WebUI] 手动转发最新投稿: uid=" + (videoRes.uid || room.uid) + " 群" + room.groupId);
-        return res.json({ ok: true, type: "video", groupId: room.groupId, dynamic: videoRes.dynamic || null });
+        return res.json({ ok: true, duplicate: !!videoRes.duplicate, type: "video", groupId: room.groupId, dynamic: videoRes.dynamic || null });
       }
 
       // ===== 开播 / 下播 =====
+      var roomSettingsIdentity = Object.fromEntries(ROOM_IDENTITY_FIELDS.map(key => [key, String(room[key] || "")]));
       var uid = room.uid || (await resolveRoomUid(room)) || null;
       if (!uid) return res.status(400).json({ ok: false, error: "无法获取主播UID" });
-      var info = await getCachedRoomInfoByUid(uid);
+      var info = await getCachedRoomInfoByUid(uid, true);
       var roomId = info.roomId || room.roomId || "";
 
-      var prev = config.runtime.status[uid] || {};
+      var roomInfoStatus = Number(info.liveStatus);
+      var deliveryKey = String(uid) + "@" + String(room.groupId);
+      var prepared = await withConfigLock(function () {
+        var current = loadConfig();
+        if (!matchesRoomSnapshot(current.rooms[idx], roomSettingsIdentity)) return null;
+        var state = current.runtime.status;
+        var legacy = state[String(room.roomId)];
+        var previous = state[uid] || (legacy && (!legacy.uid || String(legacy.uid) === String(uid)) ? legacy : {});
+        if (type === "live" && roomInfoStatus === 1) {
+          var session = liveNoticeSession(previous, info, requestedAt, true);
+          var marker = state.__notified?.[deliveryKey];
+          var legacyMarker = !previous.liveNoticeTracked && previous.liveStatus === 1 &&
+            (marker === true || marker === undefined && previous.liveNotified === true);
+          if (legacyMarker || state.__legacyLive?.[deliveryKey] === session) {
+            return { previous, duplicate: true };
+          }
+          if (!(previous.liveStatus === 1 && previous.sessionStartedAt) && !state[uid]?.pendingSessionStart) {
+            var status = { ...state, [uid]: { ...previous, pendingSessionStart: session } };
+            saveConfig({ ...current, runtime: { ...current.runtime, status } }, { strict: true });
+          }
+          return { previous, session, outcome: liveDeliveryState(state, deliveryKey, type, session) };
+        }
+        var offlineSession = type === "offline" && [0, 2].includes(roomInfoStatus)
+          ? liveNoticeSession(previous, info, requestedAt, false) : null;
+        return { previous, session: offlineSession, outcome: liveDeliveryState(state, deliveryKey, type, offlineSession) };
+      });
+      if (!prepared) return changedRoom(res);
+      var prev = prepared.previous;
       var liveTitle = info.title || prev.title || "未知标题";
+      if (prepared.duplicate || prepared.outcome === "sent") {
+        return res.json({ ok: true, duplicate: true, type, groupId: room.groupId, title: liveTitle });
+      }
+      if (prepared.outcome === "unknown") throw new QQSendError("QQ_UNKNOWN", "此前投递结果未知，请核对 QQ 消息");
+      var session = prepared.session;
+      var metadata = { source: "web-" + type, room, occurredAt: requestedAt, expiresAt: requestedAt + 30_000 };
+      if (Number.isFinite(session) && session > 0) {
+        metadata.eventId = [type, String(uid), session];
+      } else {
+        metadata.eventId = ["web", type, String(uid)];
+        metadata.dedupeMs = 60_000;
+      }
+      async function saveNoticeOutcome(outcome) {
+        if (!Number.isFinite(session) || session <= 0) return;
+        await withConfigLock(function () {
+          var current = loadConfig();
+          if (!current.rooms.some(item =>
+            String(item.groupId || "") === roomSettingsIdentity.groupId &&
+            (!roomSettingsIdentity.roomId || String(item.roomId || "") === roomSettingsIdentity.roomId) &&
+            (String(item.uid || "") === String(uid) || !item.uid && !roomSettingsIdentity.uid))) return;
+          var status = { ...current.runtime.status };
+          recordLiveDelivery(status, deliveryKey, type, session, outcome);
+          saveConfig({ ...current, runtime: { ...current.runtime, status } }, { strict: true });
+        });
+      }
+      async function sendNotice(segments) {
+        var result;
+        try {
+          result = await napcatClient.sendGroupMsg(Number(room.groupId), segments, metadata);
+        } catch (error) {
+          if (error?.code === "QQ_UNKNOWN") await saveNoticeOutcome("unknown");
+          throw error;
+        }
+        await saveNoticeOutcome("sent");
+        return result;
+      }
 
       if (type === "offline") {
         var tpl = roomSetting(room, "offlineTemplate", config) || DEFAULT_OFFLINE_TEMPLATE;
@@ -1637,10 +1799,9 @@ function createWebApp(napcatClient, opts) {
           cover: prev.cover || info.cover,
           name: await resolveStreamerName(room, config, info),
           duration: duration
-        }, roomSetting(room, "atAllOffline", config) === true);
-        await napcatClient.sendGroupMsg(Number(room.groupId), msg);
-        console.info("[WebUI] 手动发送下播: uid=" + uid + " 群" + room.groupId);
-        return res.json({ ok: true, type: "offline", groupId: room.groupId, title: prev.title || info.title });
+        }, room.settings?.atAllOffline === true);
+        var offlineDelivery = await sendNotice(msg);
+        return res.json({ ok: true, duplicate: offlineDelivery?.duplicate === true, type: "offline", groupId: room.groupId, title: prev.title || info.title });
       }
 
       // 默认开播（未开播时回退到缓存的上次直播间标题，避免显示用户空间标题）
@@ -1651,10 +1812,9 @@ function createWebApp(napcatClient, opts) {
         roomId: roomId,
         cover: info.cover || prev.cover,
         name: await resolveStreamerName(room, config, info)
-      }, roomSetting(room, "atAllLive", config) === true);
-      await napcatClient.sendGroupMsg(Number(room.groupId), msgLive);
-      console.info("[WebUI] 手动发送开播: uid=" + uid + " 群" + room.groupId);
-      res.json({ ok: true, type: "live", groupId: room.groupId, title: liveTitle });
+      }, room.settings?.atAllLive === true);
+      var liveDelivery = await sendNotice(msgLive);
+      res.json({ ok: true, duplicate: liveDelivery?.duplicate === true, type: "live", groupId: room.groupId, title: liveTitle });
     } catch (e) {
       safeError(res, e);
     }
@@ -1707,12 +1867,12 @@ function createWebApp(napcatClient, opts) {
       if (type === "offline") {
         var tpl = roomSetting(room, "offlineTemplate", config) || DEFAULT_OFFLINE_TEMPLATE;
         var duration = formatDuration(prev.liveTime);
-        var msg = buildMessageFromTemplate(tpl, { title: title, url: url, roomId: roomId, cover: cover, name: await resolveStreamerName(room, config, info), duration: duration }, roomSetting(room, "atAllOffline", config) === true);
+        var msg = buildMessageFromTemplate(tpl, { title: title, url: url, roomId: roomId, cover: cover, name: await resolveStreamerName(room, config, info), duration: duration }, room.settings?.atAllOffline === true);
         return res.json({ ok: true, type: "offline", message: msg, template: tpl, info: { liveStatus: info ? info.liveStatus : 0, title: title, cover: cover, url: url, duration: duration } });
       }
 
       var tplLive = roomSetting(room, "messageTemplate", config) || DEFAULT_MESSAGE_TEMPLATE;
-      var msgLive = buildMessageFromTemplate(tplLive, { title: title, url: url, roomId: roomId, cover: cover, name: await resolveStreamerName(room, config, info) }, roomSetting(room, "atAllLive", config) === true);
+      var msgLive = buildMessageFromTemplate(tplLive, { title: title, url: url, roomId: roomId, cover: cover, name: await resolveStreamerName(room, config, info) }, room.settings?.atAllLive === true);
       res.json({ ok: true, type: "live", message: msgLive, template: tplLive, info: { liveStatus: info ? info.liveStatus : 0, title: title, cover: cover, url: url } });
     } catch (e) {
       safeError(res, e);

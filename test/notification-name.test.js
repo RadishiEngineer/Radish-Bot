@@ -31,12 +31,13 @@ global.fetch = function (url, options) {
 };
 
 let liveState = 1;
+let omitLiveStart = false;
 let includeLiveName = true;
 let fans = 900;
 const masterCalls = [];
 function roomInfo(uid, uname) {
   return { uid: String(uid), roomId: String(uid) + "0", uname: uname || "",
-    liveStatus: liveState, title: "stream-title", cover: "", liveTime: "2026-10-18 12:00:00",
+    liveStatus: liveState, title: "stream-title", cover: "", liveTime: omitLiveStart ? "" : "2026-10-18 12:00:00",
     url: "https://live.bilibili.com/" + uid + "0" };
 }
 const biliPath = require.resolve("../src/bilibili");
@@ -168,10 +169,10 @@ async function verifyFollowerNotifications() {
   fans = 1001;
   await checkFollowers(client, config, new Date("2026-10-13T12:00:00+08:00"));
   assert.deepEqual(client.sent.map(sent => sent.text), [
-    "champagne api-real-4001 101", "milestone api-real-4001 1000"
+    "champagne api-real-4001 101\n\nmilestone api-real-4001 1000"
   ]);
   await checkFollowers(client, config, new Date("2026-10-18T22:00:00+08:00"));
-  assert.equal(client.sent[2].text, "board api-real-4001 +101");
+  assert.equal(client.sent[1].text, "board api-real-4001 +101");
   assert.equal(masterCalls.filter(uid => uid === "4001").length, 1,
     "Champagne, milestones, and the weekly board should reuse the same real name");
   assert.equal(room.name, "private-follower-remark");
@@ -186,12 +187,23 @@ async function verifyWebNotifications() {
   seed(rooms, { status: { "5001": { uname: "old-cached-name", liveStatus: 0, liveTime: "2026-10-18 12:00:00" } } });
   const client = recorder();
   const { createWebApp } = require("../src/web");
-  const server = http.createServer(createWebApp(client).app);
+  const { createQQOutbox } = require("../src/qq-outbox");
+  const outbox = createQQOutbox();
+  const recordMessage = client.sendGroupMsg;
+  let onDelivery;
+  client.sendGroupMsg = (groupId, segments, metadata) => outbox.enqueue(
+    "group:" + groupId, segments, metadata, async () => {
+      if (onDelivery) await onDelivery();
+      return recordMessage(groupId, segments);
+    });
+  const password = "notification-name-test-dashboard";
+  const authorization = "Basic " + Buffer.from("admin:" + password).toString("base64");
+  const server = http.createServer(createWebApp(client, { dashboardPassword: password }).app);
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const origin = "http://127.0.0.1:" + server.address().port;
   async function request(method, endpoint, body) {
     const response = await fetch(origin + "/api" + endpoint, { method,
-      headers: { "Content-Type": "application/json", Origin: origin },
+      headers: { "Content-Type": "application/json", Origin: origin, Authorization: authorization },
       body: body === undefined ? undefined : JSON.stringify(body) });
     const raw = await response.text();
     assert.equal(response.status, 200, raw);
@@ -220,7 +232,71 @@ async function verifyWebNotifications() {
     }
     assert.equal(configModule.loadConfig().rooms[0].name, "private-web-first");
     assert.equal(configModule.loadConfig().rooms[1].name, "private-web-second");
+
+    const liveRoom = target("6001", 6101, "missing-start");
+    seed([liveRoom], { status: { "6001": { liveStatus: 0 } } });
+    liveState = 1;
+    omitLiveStart = true;
+    const before = client.sent.length;
+    assert.equal((await request("POST", "/rooms/0/send", { type: "live" })).duplicate, false);
+    assert.equal(client.sent.length, before + 1);
+    const session = configModule.loadConfig().runtime.status["6001"].pendingSessionStart;
+    assert.ok(session > 0);
+    await checkLiveStatus(client);
+    assert.equal(configModule.loadConfig().runtime.status["6001"].pendingSessionStart, session);
+    assert.equal(configModule.loadConfig().runtime.status["6001"].liveStatus, 0);
+    await checkLiveStatus(client);
+    assert.equal(configModule.loadConfig().runtime.status["6001"].sessionStartedAt, session);
+    assert.equal(client.sent.length, before + 1, "the polling path shares the manual session");
+
+    const legacyRoom = target("6002", 6102, "legacy-notification", {
+      qqNotificationsEnabled: true, atAllLive: true, atAllOffline: true, liveNotify: false
+    });
+    seed([legacyRoom], { status: { "6002": { liveStatus: 1, liveNotified: true } } });
+    assert.equal((await request("POST", "/rooms/0/send", { type: "live" })).duplicate, true);
+    assert.equal(client.sent.length, before + 1);
+    await request("PUT", "/rooms/0", { groupId: 6103 });
+    const moved = configModule.loadConfig().rooms[0];
+    assert.equal(moved.groupId, 6103);
+    assert.deepEqual(moved.settings, { liveNotify: false });
+
+    seed([target("6003", 6104, "manual-only", { liveNotify: false })]);
+    await checkLiveStatus(client);
+    assert.equal(client.sent.length, before + 1);
+    let sendingStarted, finishSending;
+    const started = new Promise(resolve => { sendingStarted = resolve; });
+    const waiting = new Promise(resolve => { finishSending = resolve; });
+    onDelivery = () => { sendingStarted(); return waiting; };
+    const sending = request("POST", "/rooms/0/send", { type: "live" });
+    await Promise.race([started, sending.then(() => assert.fail("the mocked delivery must wait"))]);
+    try {
+      await request("PUT", "/rooms/0", { name: "修改备注" });
+    } finally {
+      onDelivery = null;
+      finishSending();
+    }
+    assert.equal((await sending).duplicate, false);
+    assert.equal(client.sent.length, before + 2, "automatic suppression must not prevent manual delivery");
+    const realNow = Date.now;
+    const tomorrow = realNow() + 24 * 60 * 60 * 1000 + 1000;
+    Date.now = () => tomorrow;
+    try {
+      assert.equal((await request("POST", "/rooms/0/send", { type: "live" })).duplicate, true);
+      assert.equal(client.sent.length, before + 2, "a confirmed session stays deduplicated past the outbox retention");
+    } finally {
+      Date.now = realNow;
+    }
+
+    seed([target("6004", 6105, "stale-preview")], { status: { "6004": { liveStatus: 0 } } });
+    liveState = 0;
+    await request("GET", "/rooms/0/preview?type=live");
+    liveState = 1;
+    await checkLiveStatus(client);
+    assert.equal((await request("POST", "/rooms/0/send", { type: "live" })).duplicate, false);
+    await checkLiveStatus(client);
+    assert.equal(client.sent.length, before + 3, "an older preview must not select the manual-only delivery key");
   } finally {
+    omitLiveStart = false;
     if (server.closeAllConnections) server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
   }

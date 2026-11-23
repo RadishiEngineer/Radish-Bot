@@ -1,0 +1,9 @@
+# Compose 2.24.4+ supports !reset. Always pass BOTH files for registry deployments.
+# No source build is performed: use explicit immutable digests for both images.
+services:
+  napcat:
+    image: ${NAPCAT_RUNTIME_IMAGE:?Set NAPCAT_RUNTIME_IMAGE to a published image@sha256:digest}
+    build: !reset null
+  stream-robot:
+    image: ${STREAM_ROBOT_IMAGE:?Set STREAM_ROBOT_IMAGE to a published image@sha256:digest}
+    build: !reset null

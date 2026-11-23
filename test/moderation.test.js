@@ -5,6 +5,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const http = require("http");
+const { createHmac } = require("node:crypto");
 const { spawnSync } = require("child_process");
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "sr-moderation-"));
 process.env.STREAM_ROBOT_DATA_DIR = dataDir;
@@ -70,6 +71,9 @@ async function main() {
     return Object.assign({ post_type: "message", message_type: "group", group_id: 21001, user_id: 12345, message_id: nextId++, message: [{ type: "text", data: { text } }] }, extra);
   }
   const handler = createEventHandler(client, () => config);
+  const realNow = Date.now;
+  let clock = realNow();
+  Date.now = () => clock;
   await handler.handle(event("正常消息"));
   assert.strictEqual(deleted.length, 0);
   const blocked = event("这里有屏蔽词");
@@ -85,6 +89,7 @@ async function main() {
   assert.strictEqual(deleted.length, 2, "规范化匹配全半角、空格和零宽字符");
   await handler.handle(event("", { message: [{ type: "text", data: { text: "屏蔽" } }, { type: "text", data: { text: "词" } }] }));
   assert.strictEqual(deleted.length, 3, "合并文本消息段检测");
+  assert.strictEqual(sent.length, 1, "同群密集违规只发送一次即时警告");
   await handler.handle(event("屏蔽词", { user_id: 10001 }));
   await handler.handle(event("屏蔽词", { group_id: 29999 }));
   await handler.handle(event("屏蔽词", { message_type: "private" }));
@@ -99,12 +104,15 @@ async function main() {
   config.moderationEnabled = false;
   config.rooms[0].settings = { moderationEnabled: true, moderationBlockedWords: ["对象专用词"], moderationWarningTemplate: "{{source}} / {{result}} / {{userId}} / {{groupId}}" };
   await handler.handle(event("屏蔽词"));
+  clock += 31_000;
   await handler.handle(event("对象专用词"));
   assert.strictEqual(deleted.length, 4, "单群可独立开启并覆盖词库");
   assert.ok(sent.at(-1).segments[1].data.text.includes("文字消息 / 已撤回 / 12345 / 21001"));
+  assert.ok(sent.at(-1).segments[1].data.text.includes("另有 2 条警告已合并"));
   config.moderationEnabled = true;
   config.rooms[0].settings = {};
 
+  clock += 31_000;
   await handler.handle(event("", { message: [{ type: "image", data: { url: qqImage } }] }));
   assert.strictEqual(deleted.length, 5);
   assert.ok(sent.at(-1).segments[1].data.text.includes("图片中的文字"));
@@ -129,12 +137,14 @@ async function main() {
   ocrResult = "屏蔽词";
   failRecall = true;
   config.moderationWarningTemplate = "请遵守群规";
+  clock += 31_000;
   await handler.handle(event("屏蔽词"));
   assert.ok(sent.at(-1).segments[1].data.text.includes("撤回失败"));
   assert.ok(!sent.at(-1).segments[1].data.text.includes("已撤回"));
   failRecall = false;
   config.moderationWarningTemplate = DEFAULT_MODERATION_WARNING;
   config.moderationWarningCooldownSec = 60;
+  clock += 31_000;
   const beforeCooldown = sent.length, recallsBefore = deleted.length;
   await handler.handle(event("屏蔽词", { user_id: 55555 }));
   await handler.handle(event("屏蔽词", { user_id: 55555 }));
@@ -142,11 +152,12 @@ async function main() {
   assert.strictEqual(sent.length, beforeCooldown + 2, "冷却按群和成员隔离");
   assert.strictEqual(deleted.length, recallsBefore + 3, "警告冷却不阻止继续撤回");
   failSend = true;
+  clock += 31_000;
   await handler.handle(event("屏蔽词", { user_id: 66666 }));
   failSend = false;
   const beforeRetry = sent.length;
   await handler.handle(event("屏蔽词", { user_id: 66666 }));
-  assert.strictEqual(sent.length, beforeRetry + 1, "警告发送失败不消耗冷却");
+  assert.strictEqual(sent.length, beforeRetry, "警告发送结果不明时保持群级及成员冷却");
 
   // 正常回复被外部调用阻塞时，群管理仍优先处理；满 AI 队列也不能漏掉文字检测。
   config.aiEnabled = true;
@@ -174,16 +185,20 @@ async function main() {
   await slowImage;
 
   // 通过真实 HTTP 事件入口验证认证、完整文本和图片地址白名单。
+  Date.now = realNow;
   configStore.saveConfig(config);
   const apiToken = "moderation-api-test-token", eventToken = "moderation-event-test-token";
-  const server = http.createServer(createWebApp(client, { token: apiToken, onebotEventToken: eventToken }).app);
+  const server = http.createServer(createWebApp(client, { eventToken }).app);
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const origin = "http://127.0.0.1:" + server.address().port;
   async function api(method, endpoint, body) {
     return fetch(origin + "/api" + endpoint, { method, headers: { "Content-Type": "application/json", "X-API-Token": apiToken, Origin: origin }, body: body === undefined ? undefined : JSON.stringify(body) });
   }
   async function postEvent(body, authenticated = true) {
-    return fetch(origin + "/onebot/event", { method: "POST", headers: { "Content-Type": "application/json", ...(authenticated ? { "X-OneBot-Token": eventToken } : {}) }, body: JSON.stringify(body) });
+    const raw = JSON.stringify(body);
+    const signature = "sha1=" + createHmac("sha1", eventToken).update(raw).digest("hex");
+    return fetch(origin + "/onebot/event", { method: "POST", headers: { "Content-Type": "application/json",
+      ...(authenticated ? { "X-Signature": signature } : {}) }, body: raw });
   }
   try {
     let response = await api("POST", "/config", { moderationBlockedWords: "测试词\nＴＥＳＴ\nTEST", moderationWarningCooldownSec: 0, moderationAiFallbackEnabled: true, moderationOcrMinConfidence: 0.85 });
@@ -210,7 +225,9 @@ async function main() {
     var incoming = event("正常消息", { message: [{ type: "image", data: { url: qqImage, file: "file:///C:/private" } }] });
     ocrResult = "测试词";
     const beforeHttpRecall = deleted.length;
-    assert.strictEqual((await postEvent(incoming, false)).status, 200);
+    assert.strictEqual((await postEvent(incoming, false)).status, 403);
+    assert.strictEqual(deleted.length, beforeHttpRecall);
+    assert.strictEqual((await postEvent(incoming)).status, 200);
     await eventually(() => deleted.length === beforeHttpRecall + 1);
     assert.strictEqual(ocr.at(-1), qqImage, "图片 URL 通过清洗后仍可识别");
     await postEvent(incoming);

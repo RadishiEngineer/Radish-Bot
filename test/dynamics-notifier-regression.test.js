@@ -110,8 +110,8 @@ var dynAv = { id: "9003", type: "DYNAMIC_TYPE_AV", text: "新视频标题", pic:
   var r2 = await monitor.checkAndForward();
   assert.strictEqual(r2.forwardedDynamic, 0, "第二轮不得重复转发");
   var disk1 = readConfigFromDisk();
-  assert.ok(disk1.runtime.dynamic["201"].indexOf("9001") !== -1, "去重记录应包含已转发动态");
-  assert.ok(disk1.runtime.dynamic["201"].indexOf("9002") === -1, "直播动态不应计入去重记录");
+  assert.deepStrictEqual(disk1.runtime.dynamicManual["201"], [{ id: "9001", gid: "9002" }],
+    "按群记录已转发动态，直播动态不计入去重");
 
   // ===== 2. 并发 checkLiveStatus：互斥串行，不重复发送 =====
   stubRoomInfo["2001"] = "101";
@@ -182,8 +182,8 @@ var dynAv = { id: "9003", type: "DYNAMIC_TYPE_AV", text: "新视频标题", pic:
   var diskFinal = readConfigFromDisk();
   var notifiedMap = diskFinal.runtime && diskFinal.runtime.status && diskFinal.runtime.status.__notified;
   assert.ok(notifiedMap && notifiedMap["401@9004"] === true, "__notified 标记必须落盘保留");
-  assert.ok(diskFinal.runtime && diskFinal.runtime.dynamic && diskFinal.runtime.dynamic["401"] &&
-    diskFinal.runtime.dynamic["401"].indexOf("9101") !== -1, "动态去重记录必须落盘保留");
+  assert.deepStrictEqual(diskFinal.runtime.dynamicManual["401"], [{ id: "9101", gid: "9004" }],
+    "动态去重记录必须按群落盘保留");
 
   // A failed lookup during the transition to UID keys must preserve the old
   // room's live state and its record of a delivered live notification.
