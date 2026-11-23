@@ -14,6 +14,13 @@ DIRECTORIES = {"src", "public", "docs", "test", "scripts", "ocr", "asr", "resour
 BLOCKED_PARTS = {".git", ".hg", ".svn", ".aws", ".agents", ".codex", ".ssh", "node_modules", "data", "db", "database", "databases", "backup", "backups", "update-backups", "update-inbox", "update-control", ".update-control", "updates", "cache", "caches", "audit", "audits", ".webui-audit", "webui-verification", "logs", "runtime", "tmp", "temp", "sessions", "reports", "screenshots", "uploads", "napcat.shell", "venv", ".venv", ".venv-ocr", "__pycache__", "coverage", "test-results", "playwright-report"}
 REVIEWED_CODE_FILES = {"test/webui-no-token.test.js", "test/live-report-snapshot-chart.test.js"}
 CI_FILES = {".github/workflows/ci.yml"}
+DOCKER_TEMPLATE_PATH = Path("deploy/docker")
+DOCKER_TEMPLATE_FILES = (
+    ".dockerignore", ".env.example", "Dockerfile", "compose.yaml", "compose.registry.yaml", "README.md",
+    "docker/bootstrap.py", "docker/healthcheck.py", "docker/supervisor.py", "docker/update-image.py",
+    "docker/test_bootstrap.py", "docker/test_supervisor.py", "docker/test_update_image.py",
+    "docker/publish-image.yml.example",
+)
 CODE_SUFFIXES = {".js", ".cjs", ".mjs", ".py", ".sh", ".ps1"}
 OCR_FILES = {"worker.py", "requirements.txt", "THIRD_PARTY_NOTICES.md", "LICENSE-RapidOCR.txt", "LICENSE-PaddleOCR.txt", "models/manifest.json", "models/det.onnx", "models/cls.onnx", "models/rec.onnx"}
 ASR_FILES = {"worker.py", "capture.py", "benchmark.py", "preview.py", "prepare.py", "download-test-sample.py", "requirements-windows.txt", "README.md"}
@@ -62,7 +69,7 @@ def is_link(path):
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & 0x400)
 
 
-def collect_files(root, *, include_ci=False, legacy_baseline=False):
+def collect_files(root, *, include_ci=False, include_deploy=False, legacy_baseline=False):
     root = Path(root)
     if is_link(root):
         raise ValueError("Source root must not be a symlink or junction")
@@ -108,6 +115,20 @@ def collect_files(root, *, include_ci=False, legacy_baseline=False):
                 if not path.is_file():
                     raise ValueError("CI path must be a regular file: " + name)
                 result[name] = path.read_bytes()
+    if include_deploy:
+        template = root / DOCKER_TEMPLATE_PATH
+        if template.exists() or template.is_symlink():
+            for name in DOCKER_TEMPLATE_FILES:
+                relative = DOCKER_TEMPLATE_PATH / name
+                path = root / relative
+                for part in (path, *path.parents):
+                    if part == root:
+                        break
+                    if (part.exists() or part.is_symlink()) and is_link(part):
+                        raise ValueError("Docker template contains symlink or junction: " + relative.as_posix())
+                if not path.is_file():
+                    raise ValueError("Docker template is missing: " + relative.as_posix())
+                result[relative.as_posix()] = path.read_bytes()
     return dict(sorted(result.items()))
 
 
@@ -188,7 +209,7 @@ def materialize(files, destination, manifest):
 
 
 def build_source(root, output, secret_envs=None, destination=None):
-    files = collect_files(root, include_ci=True)
+    files = collect_files(root, include_ci=True, include_deploy=True)
     require_no_secrets(files, [Path(root) / ".env", *(secret_envs or [])])
     version = project_version(files)
     manifest = {
@@ -204,7 +225,8 @@ def build_source(root, output, secret_envs=None, destination=None):
     source_root = Path(root).resolve()
     output_path = output.resolve()
     if output_path == source_root or source_root in output_path.parents and (
-        included(output_path.relative_to(source_root)) or output_path.relative_to(source_root).as_posix() in CI_FILES
+        included(output_path.relative_to(source_root)) or output_path.relative_to(source_root).as_posix() in CI_FILES or
+        (source_root / DOCKER_TEMPLATE_PATH) in output_path.parents
     ):
         raise ValueError("Output must be outside allowlisted source paths")
     output.parent.mkdir(parents=True, exist_ok=True)

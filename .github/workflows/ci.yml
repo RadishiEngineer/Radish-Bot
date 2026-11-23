@@ -39,6 +39,14 @@ jobs:
       - run: npm run test:webui
       - run: npm run test:release
       - run: python test/test_updates.py
+      - name: Verify Docker deployment
+        shell: bash
+        run: |
+          docker_tests=deploy/docker/docker
+          if [[ ! -d "$docker_tests" ]]; then
+            docker_tests=docker
+          fi
+          python -B -m unittest discover -s "$docker_tests" -p 'test_*.py'
       - run: npm run asr:test
 
   source-package:

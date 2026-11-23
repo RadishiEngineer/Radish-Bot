@@ -52,8 +52,8 @@ async function liveStatus() {
   assert.deepEqual(sent.slice(2), [[1, "直播标题 1小时0分钟"]]);
   failOffline = false;
   const retry = await run();
-  assert.equal(retry.liveEnded.length, 0, "补发下播通知不应重复触发下播事件");
-  assert.deepEqual(sent.slice(2), [[1, "直播标题 1小时0分钟"], [2, "直播标题 1小时0分钟"]]);
+  assert.equal(retry.liveEnded.length, 0, "下播事件只触发一次");
+  assert.deepEqual(sent.slice(2), [[1, "直播标题 1小时0分钟"]], "未确认投递不应在下一轮补发");
 }
 
 async function guardDelivery() {
@@ -89,6 +89,51 @@ async function guardDelivery() {
   assert.deepEqual(attempts, [1, 2, 2], "只补发未收到上舰通知的群");
 }
 
+async function slowPollingNotice() {
+  const realNow = Date.now;
+  let clock = realNow();
+  Date.now = () => clock;
+  const roomId = "99";
+  const uid = "220";
+  let live = false;
+  let start = "";
+  bili.getBatchRoomInfo = async () => new Map([[roomId, {
+    uid, roomId, liveStatus: Number(live), title: "定时检查", liveTime: start
+  }]]);
+  bili.getBatchStatusByUids = async () => new Map();
+  const config = {
+    enabled: true, checkInterval: 180_000, offlineNotify: true,
+    rooms: [{ uid, roomId, groupId: 10 }], runtime: { status: {} }
+  };
+  const sent = [];
+  const client = { async sendGroupMsg(group, segments, metadata) { sent.push(metadata); } };
+  delete require.cache[require.resolve("../src/notifier")];
+  const { checkLiveStatus } = require("../src/notifier");
+  const run = () => checkLiveStatus(client, config);
+  try {
+    await run();
+    live = true;
+    start = String(Math.floor(clock / 1000));
+    const liveObservedAt = clock;
+    await run();
+    clock += 180_000;
+    await run();
+    assert.equal(sent[0].eventId[0], "live");
+    assert.ok(sent[0].occurredAt <= liveObservedAt);
+    assert.equal(sent[0].expiresAt - clock, 120_000);
+    live = false;
+    const offlineObservedAt = clock;
+    await run();
+    clock += 180_000;
+    await run();
+    assert.equal(sent[1].eventId[0], "offline");
+    assert.equal(sent[1].occurredAt, offlineObservedAt);
+    assert.equal(sent[1].expiresAt - clock, 120_000);
+  } finally {
+    Date.now = realNow;
+  }
+}
+
 async function napcatTransport() {
   let scenario = "truncated";
   const server = http.createServer((req, res) => {
@@ -110,9 +155,9 @@ async function napcatTransport() {
     await assert.rejects(Promise.race([
       client.sendGroupMsg(1, "测试"),
       new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("测试：请求未结束")), 1000); })
-    ]), /NapCat 响应中断/);
+    ]), { code: "QQ_UNKNOWN" });
     scenario = "http-error";
-    await assert.rejects(client.sendGroupMsg(1, "测试"), /HTTP 503/);
+    await assert.rejects(client.sendGroupMsg(1, "测试"), { code: "QQ_UNKNOWN" });
     scenario = "success";
     assert.deepEqual(await client.sendGroupMsg(1, "测试"), { message_id: 123 });
   } finally {
@@ -123,7 +168,7 @@ async function napcatTransport() {
 }
 
 (async () => {
-  const cases = { liveStatus, guardDelivery, napcatTransport };
+  const cases = { liveStatus, slowPollingNotice, guardDelivery, napcatTransport };
   for (const name of process.argv.length > 2 ? process.argv.slice(2) : Object.keys(cases)) {
     await cases[name]();
     console.log(name + " passed");

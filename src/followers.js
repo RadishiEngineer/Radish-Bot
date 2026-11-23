@@ -84,10 +84,23 @@ function buildFollowerMessage(template, vars) {
   } }];
 }
 
-async function sendGroupText(client, groupId, template, vars) {
-  if (!client || !groupId) throw new Error("QQ 群发送客户端不可用");
-  await client.sendGroupMsg(Number(groupId), buildFollowerMessage(template, vars));
-  return true;
+const FOLLOWER_NOTICE_TTL = 15 * 60_000;
+
+function canRetryFollowerNotice(client, error, occurredAt) {
+  if (error?.code === "QQ_CAPACITY") return true;
+  if (error?.code !== "QQ_EXPIRED" || Date.now() >= occurredAt + FOLLOWER_NOTICE_TTL) return false;
+  var control = client?.qqOutbox?.control();
+  return !control?.paused && occurredAt >= (control?.resumeAfter || 0);
+}
+
+async function sendFollowerMessages(client, room, blocks, eventId, timestamp) {
+  if (!client || !room.groupId) throw new Error("QQ 群发送客户端不可用");
+  var text = blocks.map(block => buildFollowerMessage(block.template, block.vars)[0].data.text).join("\n\n");
+  var result = await client.sendGroupMsg(Number(room.groupId), [{ type: "text", data: { text } }], {
+    source: "follower", room, eventId, occurredAt: timestamp,
+    expiresAt: Math.min(timestamp + FOLLOWER_NOTICE_TTL, Date.now() + 20_000)
+  });
+  return result?.duplicate ? 0 : 1;
 }
 
 function hasAnyFollowerFeature(room, config) {
@@ -141,11 +154,13 @@ async function runFollowerCheck(napcatClient, overrideConfig, nowOverride) {
   followerRuntime.rooms = roomStates;
 
   var now = nowOverride instanceof Date ? nowOverride : new Date();
+  var sampledAt = now.getTime();
   var nowInfo = shanghaiParts(now);
   var sunday = mostRecentSunday(now);
   var sundayKey = dateKeyOfUtcCalendar(sunday);
   var sundayStart = shanghaiMidnightMs(sunday);
   var notified = 0;
+  var resumeAfter = napcatClient?.qqOutbox?.control().resumeAfter || 0;
 
   for (var i = 0; i < watched.length; i++) {
     var room = watched[i];
@@ -156,59 +171,69 @@ async function runFollowerCheck(napcatClient, overrideConfig, nowOverride) {
     var state = safeObject(roomStates[key]);
     roomStates[key] = state;
     var isFirstSample = !Number.isInteger(state.lastFans);
+    var rebaseline = resumeAfter && Number(state.sampledAt || 0) < resumeAfter;
     var previousFans = isFirstSample ? fans : state.lastFans;
     var boardEnabled = roomSetting(room, "followerBoardEnabled", config) === true;
     var champagneEnabled = roomSetting(room, "followerChampagneEnabled", config) === true;
 
-    if (isFirstSample) {
+    if (isFirstSample || rebaseline) {
       state.lastFans = fans;
       state.lastChampagneFans = fans;
       state.weeklyBase = fans;
       state.weeklyBaseAt = now.getTime();
-      state.sentMilestones = [];
+      if (isFirstSample) state.sentMilestones = [];
+      state.lastMilestoneFans = fans;
+      if (rebaseline) {
+        delete state.sawLiveOnSunday;
+        delete state.pendingGrowth;
+        delete state.pendingBoard;
+      }
     }
 
     // 涨粉香槟：按“上次庆祝后的新增数”计算，单次大幅增长也只发一条，避免刷屏。
-    if (!isFirstSample && champagneEnabled) {
+    if (!isFirstSample && !rebaseline && champagneEnabled) {
       var step = Number(roomSetting(room, "followerChampagneStep", config)) || 100;
       var champagneBase = Number.isInteger(state.lastChampagneFans) ? state.lastChampagneFans : previousFans;
-      if (fans - champagneBase >= step) {
-        var champagneTemplate = roomSetting(room, "followerChampagneTemplate", config);
-        try {
-          await sendGroupText(napcatClient, room.groupId, champagneTemplate, {
-            name: await resolveStreamerName(room, config), fans: fans, delta: fans - champagneBase, change: fans - champagneBase
-          });
-          state.lastChampagneFans = fans;
-          notified++;
-          console.info("[Followers] " + (room.name ? "「" + room.name + "」" : "") + "(UID " + uid +
-            ") 涨粉庆祝已发送到群 " + room.groupId + "：当前 " + fans + " 人，较上次庆祝 +" + (fans - champagneBase));
-        } catch (e) { errors++; console.error("[Followers] 涨粉香槟发送失败: " + (e && e.message ? e.message : "未知错误")); }
-      }
-
-      // 里程碑以实际跨越时刻判断；已庆祝的里程碑会持久化，粉丝数回落后再涨回不会重复通知。
-      // 里程碑基线（lastMilestoneFans）只在"本轮没有任何发送失败"时推进：
-      // 否则发送失败的那一轮已经把 lastFans 更新为 >= 里程碑的值，
-      // 下一轮跨越判断不再成立，通知会永久丢失。与香槟的 lastChampagneFans 机制对齐。
+      var hasChampagne = fans - champagneBase >= step;
       var milestones = roomSetting(room, "followerMilestones", config) || [];
       var sent = Array.isArray(state.sentMilestones) ? state.sentMilestones : [];
-      if (!Number.isInteger(state.lastMilestoneFans)) state.lastMilestoneFans = previousFans;
-      var milestoneBase = state.lastMilestoneFans;
-      var milestoneFailed = false;
-      for (var mi = 0; mi < milestones.length; mi++) {
-        var milestone = Number(milestones[mi]);
-        if (!Number.isInteger(milestone) || sent.indexOf(milestone) !== -1 || milestoneBase >= milestone || fans < milestone) continue;
+      var milestoneBase = Number.isInteger(state.lastMilestoneFans) ? state.lastMilestoneFans : previousFans;
+      var crossed = milestones.map(Number).filter(milestone =>
+        Number.isInteger(milestone) && !sent.includes(milestone) && milestoneBase < milestone && fans >= milestone);
+      var growth = state.pendingGrowth || { at: sampledAt, hasChampagne, crossed, fans, champagneBase, previousFans };
+      var handled = true;
+      var suppressDuplicateMilestones = false;
+      if ((growth.hasChampagne || growth.crossed.length) && sampledAt < growth.at + FOLLOWER_NOTICE_TTL) {
         try {
-          await sendGroupText(napcatClient, room.groupId, roomSetting(room, "followerMilestoneTemplate", config), {
-            name: await resolveStreamerName(room, config), fans: fans, milestone: milestone, delta: fans - previousFans, change: fans - previousFans
-          });
-          sent.push(milestone);
-          notified++;
-          console.info("[Followers] " + (room.name ? "「" + room.name + "」" : "") + "(UID " + uid +
-            ") 达成粉丝里程碑 " + milestone + "，已发送到群 " + room.groupId + "（当前 " + fans + " 人）");
-        } catch (e2) { errors++; milestoneFailed = true; console.error("[Followers] 粉丝里程碑发送失败: " + (e2 && e2.message ? e2.message : "未知错误")); }
+          var name = await resolveStreamerName(room, config);
+          var blocks = [];
+          if (growth.hasChampagne) blocks.push({ template: roomSetting(room, "followerChampagneTemplate", config),
+            vars: { name, fans: growth.fans, delta: growth.fans - growth.champagneBase, change: growth.fans - growth.champagneBase } });
+          if (growth.crossed.length) blocks.push({ template: roomSetting(room, "followerMilestoneTemplate", config),
+            vars: { name, fans: growth.fans, milestone: growth.crossed.join("、"),
+              delta: growth.fans - growth.previousFans, change: growth.fans - growth.previousFans } });
+          notified += await sendFollowerMessages(napcatClient, room, blocks,
+            ["follower-growth", uid, growth.hasChampagne ? growth.champagneBase : null, growth.crossed], growth.at);
+          suppressDuplicateMilestones = true;
+        } catch (error) {
+          var retryGrowth = canRetryFollowerNotice(napcatClient, error, growth.at);
+          handled = Boolean(error?.code?.startsWith("QQ_")) && !retryGrowth;
+          if (retryGrowth) state.pendingGrowth = growth;
+          suppressDuplicateMilestones = error?.code === "QQ_UNKNOWN";
+          if (!["QQ_PAUSED", "QQ_EXPIRED", "QQ_UNAUTHORIZED", "QQ_STOPPED"].includes(error?.code)) {
+            errors++;
+            console.warn("[Followers] 群 %s 涨粉通知未确认 [%s]", room.groupId, error?.code || "UNKNOWN");
+          }
+        }
       }
-      state.sentMilestones = sent.slice(-200);
-      if (!milestoneFailed) state.lastMilestoneFans = fans;
+      if (handled) {
+        delete state.pendingGrowth;
+        if (growth.hasChampagne) state.lastChampagneFans = growth.fans;
+        if (suppressDuplicateMilestones) state.sentMilestones = sent.concat(growth.crossed).slice(-200);
+        state.lastMilestoneFans = growth.fans;
+      }
+    } else if (!champagneEnabled) {
+      delete state.pendingGrowth;
     }
 
     // 周日：只要当日观察到直播，就等待这场直播结束；没有直播则在 22:00 发送。
@@ -218,18 +243,31 @@ async function runFollowerCheck(napcatClient, overrideConfig, nowOverride) {
     var statusEntry = config.runtime && config.runtime.status ? config.runtime.status[uid] : null;
     var isLive = !!(statusEntry && statusEntry.liveStatus === 1);
     var hasStatus = !!statusEntry;
+    if (state.pendingBoard && sampledAt >= state.pendingBoard.at + FOLLOWER_NOTICE_TTL) {
+      var expiredWeek = state.pendingBoard.week;
+      state.weeklyAttemptedWeek = expiredWeek;
+      if (state.sawLiveOnSunday === expiredWeek) delete state.sawLiveOnSunday;
+      delete state.pendingBoard;
+    }
     if (nowInfo.weekday === 0 && isLive) state.sawLiveOnSunday = sundayKey;
     var pendingSundayKey = state.sawLiveOnSunday === sundayKey ? sundayKey : (nowInfo.weekday !== 0 && state.sawLiveOnSunday ? state.sawLiveOnSunday : "");
     var shouldSendBoard = false;
     var reportKey = sundayKey;
-    if (boardEnabled && state.weeklySentWeek !== sundayKey && Number.isInteger(state.weeklyBase) && Number(state.weeklyBaseAt) < sundayStart) {
+    var completedWeek = state.weeklyAttemptedWeek || state.weeklySentWeek;
+    if (boardEnabled && completedWeek !== sundayKey && Number.isInteger(state.weeklyBase) && Number(state.weeklyBaseAt) < sundayStart) {
       if (nowInfo.weekday === 0) {
         shouldSendBoard = state.sawLiveOnSunday === sundayKey ? !isLive : (hasStatus && nowInfo.hour >= 22);
-      } else if (pendingSundayKey && state.weeklySentWeek !== pendingSundayKey && !isLive) {
+      } else if (pendingSundayKey && completedWeek !== pendingSundayKey && !isLive) {
         // 周日直播跨过午夜时，沿用上一个周日的报告标记。
         reportKey = pendingSundayKey;
         shouldSendBoard = true;
       }
+    }
+    if (boardEnabled && state.pendingBoard && !isLive && completedWeek !== state.pendingBoard.week) {
+      shouldSendBoard = true;
+      reportKey = state.pendingBoard.week;
+    } else if (!boardEnabled) {
+      delete state.pendingBoard;
     }
     if (shouldSendBoard) {
       var change = fans - state.weeklyBase;
@@ -237,29 +275,47 @@ async function runFollowerCheck(napcatClient, overrideConfig, nowOverride) {
         ? roomSetting(room, "followerBoardPositiveTemplate", config)
         : (change < 0 ? roomSetting(room, "followerBoardNegativeTemplate", config) : "粉丝数本周保持平稳，感谢大家的陪伴！");
       var reportSunday = sunday;
-      if (pendingSundayKey && nowInfo.weekday !== 0) {
-        var parts = pendingSundayKey.split("-");
+      if (reportKey !== sundayKey) {
+        var parts = reportKey.split("-");
         reportSunday = new Date(Date.UTC(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2])));
       }
       var weekStart = new Date(reportSunday.getTime()); weekStart.setUTCDate(weekStart.getUTCDate() - 6);
+      var boardHandled = true;
+      var boardSent = false;
+      var boardAt = state.pendingBoard?.week === reportKey ? state.pendingBoard.at : sampledAt;
       try {
-        await sendGroupText(napcatClient, room.groupId, roomSetting(room, "followerBoardTemplate", config), {
-          name: await resolveStreamerName(room, config), fans: fans, change: Math.abs(change), delta: change,
-          changeSign: change > 0 ? "+" : (change < 0 ? "-" : ""), trendMessage: trendTemplate,
-          weekStart: formatDate(weekStart), weekEnd: formatDate(reportSunday)
-        });
-        state.weeklySentWeek = pendingSundayKey || reportKey;
+        if (sampledAt < boardAt + FOLLOWER_NOTICE_TTL) {
+          notified += await sendFollowerMessages(napcatClient, room, [{
+            template: roomSetting(room, "followerBoardTemplate", config), vars: {
+              name: await resolveStreamerName(room, config), fans: fans, change: Math.abs(change), delta: change,
+              changeSign: change > 0 ? "+" : (change < 0 ? "-" : ""), trendMessage: trendTemplate,
+              weekStart: formatDate(weekStart), weekEnd: formatDate(reportSunday)
+            }
+          }], ["follower-board", uid, reportKey], boardAt);
+          boardSent = true;
+        }
+      } catch (error) {
+        var retryBoard = canRetryFollowerNotice(napcatClient, error, boardAt);
+        boardHandled = Boolean(error?.code?.startsWith("QQ_")) && !retryBoard;
+        if (retryBoard) state.pendingBoard = { week: reportKey, at: boardAt };
+        if (!["QQ_PAUSED", "QQ_EXPIRED", "QQ_UNAUTHORIZED", "QQ_STOPPED"].includes(error?.code)) {
+          errors++;
+          console.warn("[Followers] 群 %s 周报未确认 [%s]", room.groupId, error?.code || "UNKNOWN");
+        }
+      }
+      if (boardHandled) {
+        delete state.pendingBoard;
+        if (boardSent) state.weeklySentWeek = reportKey;
+        state.weeklyAttemptedWeek = reportKey;
         state.weeklyBase = fans;
-        state.weeklyBaseAt = now.getTime();
-        if (state.sawLiveOnSunday === state.weeklySentWeek) delete state.sawLiveOnSunday;
-        notified++;
-        console.info("[Followers] " + (room.name ? "「" + room.name + "」" : "") + "(UID " + uid +
-          ") 周粉丝动态板已发送到群 " + room.groupId + "（本周 " + (change >= 0 ? "+" : "") + change + " 人）");
-      } catch (e3) { errors++; console.error("[Followers] 粉丝动态板发送失败: " + (e3 && e3.message ? e3.message : "未知错误")); }
+        state.weeklyBaseAt = sampledAt;
+        if (state.sawLiveOnSunday === reportKey) delete state.sawLiveOnSunday;
+      }
     }
 
     state.lastFans = fans;
-    snapshots[uid] = { fans: fans, sampledAt: now.getTime() };
+    state.sampledAt = sampledAt;
+    snapshots[uid] = { fans: fans, sampledAt };
   }
 
   if (!overrideConfig) saveConfig(config);

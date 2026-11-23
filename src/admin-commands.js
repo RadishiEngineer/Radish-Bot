@@ -107,12 +107,16 @@ function createAdminCommands({ napcatClient, log, reboot, getConfig, now = Date.
     if (seen.has(delivery)) return true;
     if (seen.size >= 1000) seen.delete(seen.keys().next().value);
     seen.set(delivery, time);
-    await execute(payload.group_id, sender, command, config, room, selfId);
+    await execute(payload.group_id, sender, command, config, room, selfId, id, payload.time * 1000);
     return true;
   }
 
-  async function execute(groupId, sender, command, config, room, selfId) {
-    const reply = text => napcatClient.sendGroupMsg(groupId, textMessage(text));
+  async function execute(groupId, sender, command, config, room, selfId, id, occurredAt) {
+    const expiresAt = occurredAt + MAX_EVENT_AGE_SEC * 1000;
+    let replyAttempts = 0;
+    const reply = text => napcatClient.sendGroupMsg(groupId, textMessage(text), {
+      source: "admin-reply", eventId: ["admin-reply", id, replyAttempts++], occurredAt, expiresAt, dedupeMs: 300_000
+    });
     try {
       if (command.name === "/help") return await reply(HELP);
       if (command.name === "/status") return await reply(formatStatus(config, room, uptime(), getCheckInterval(config)));
@@ -150,8 +154,13 @@ function createAdminCommands({ napcatClient, log, reboot, getConfig, now = Date.
         return await reply("Bot 日志暂时无法读取，请检查本机日志目录。");
       }
       try {
-        await napcatClient.sendPrivateMsg(sender, textMessage(contents));
-      } catch (_) {
+        const result = await napcatClient.sendPrivateMsg(sender, textMessage(contents), {
+          source: "admin-logs", groupId, eventId: ["admin-logs", groupId, command.name, command.page],
+          occurredAt, expiresAt, dedupeMs: 60_000
+        });
+        if (result?.duplicate) return await reply("该页日志近期已私发给发令账号。");
+      } catch (error) {
+        if (error?.code === "QQ_UNKNOWN") return await reply("日志私发结果待核对，请先查看私聊记录。");
         return await reply("日志私发失败，请确认发令账号可以接收机器人的私聊消息。");
       }
       await reply("日志已私发给发令账号。");

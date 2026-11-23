@@ -13,59 +13,56 @@
 
 const { getUserDynamics, resolveUidByRoomId } = require("./bilibili");
 const { saveConfig, roomSetting, withConfigLock } = require("./config");
+const { allowedQQText, allowedQQImage } = require("./qq-content");
+const { QQSendError } = require("./qq-outbox");
 
 // 单个主播单轮最多转发条数，防止一次性刷屏
 var MAX_FORWARD_PER_ROUND = 5;
+var MAX_FORWARD_PER_GROUP_PER_ROUND = 2;
 // 只转发 24 小时内发布的动态（毫秒），超出窗口的旧动态（含置顶）一律跳过
 var DYNAMIC_WINDOW_MS = 24 * 60 * 60 * 1000;
 // 直播动态类型：一律不转发。开播提醒已由开播通知模块发送，
 // 再转发"发布了直播动态"会对同一事件重复打扰（需求：动态转发不转发直播动态）。
 var LIVE_DYNAMIC_TYPES = { "DYNAMIC_TYPE_LIVE": 1, "DYNAMIC_TYPE_LIVE_RCMD": 1 };
 
-// 日志用动态正文摘要：压平空白并截断
-function briefText(value, maxLength) {
-  var text = String(value || "").replace(/\s+/g, " ").trim();
-  if (text.length > maxLength) return text.slice(0, maxLength) + "…";
-  return text;
-}
-
 function createDynamicsMonitor(napcatClient, getConfig) {
-  // 发送一条动态：文本段 + 封面图段。投稿视频可按 opts 决定封面是否携带、是否合并到信息中。
-  // resolve(true) 表示文本已发出；resolve(false) 表示发送失败，由调用方决定是否重试。
-  function sendDynamic(gid, dyn, opts) {
+  let runningCheck;
+  function buildDynamicMessage(room, dyn, config) {
+    var opts = getForwardOpts(room, config);
     var text = formatDynamic(dyn, opts);
+    if (!allowedQQText(text, roomSetting(room, "moderationBlockedWords", config))) {
+      return null;
+    }
     var isVideo = dyn.type === "DYNAMIC_TYPE_AV";
     var segments = [{ type: "text", data: { text: text } }];
-
-    // 是否携带封面/图片：投稿视频按 showVideoCover，图文动态按 showDynamicPic
-    var wantCover = isVideo
-      ? (!!dyn.pic && (!opts || opts.cover !== false))
-      : (!!dyn.pic && (!opts || opts.pic !== false));
-    if (wantCover) {
-      // 是否合并到信息中：投稿视频按 videoCoverInline，图文动态按 dynamicPicInline
-      var inline = isVideo
-        ? (!opts || opts.videoInline !== false)
-        : (!opts || opts.dynamicInline !== false);
-      if (inline) {
-        segments.push({ type: "image", data: { url: dyn.pic } });
-        return napcatClient.sendGroupMsg(gid, segments)
-          .then(function () { return true; })
-          .catch(function () { console.error("[动态] 转发发送失败"); return false; });
-      }
-      // 不合并：先发文本消息，再单独发一张封面图消息。
-      // 文本发出即视为成功（封面失败仅记录），避免下轮重发正文造成刷屏。
-      return napcatClient.sendGroupMsg(gid, segments)
-        .then(function () {
-          napcatClient.sendGroupMsg(gid, [{ type: "image", data: { url: dyn.pic } }])
-            .catch(function () { console.error("[动态] 封面图发送失败"); });
-          return true;
-        })
-        .catch(function () { console.error("[动态] 转发发送失败"); return false; });
+    if ((isVideo ? opts.cover : opts.pic) && allowedQQImage(dyn.pic)) {
+      segments.push({ type: "image", data: { url: dyn.pic } });
     }
+    return segments;
+  }
 
-    return napcatClient.sendGroupMsg(gid, segments)
-      .then(function () { return true; })
-      .catch(function () { console.error("[动态] 转发发送失败"); return false; });
+  function currentTarget(rooms, room) {
+    return rooms.find(item => String(item.groupId) === String(room.groupId) &&
+      (room.uid ? String(item.uid) === String(room.uid) : String(item.roomId) === String(room.roomId)));
+  }
+
+  function sendDynamic(room, dyn, segments, uid, requestedAt) {
+    var now = Date.now();
+    var publishedAt = Number(dyn.ts) * 1000 || 0;
+    return napcatClient.sendGroupMsg(room.groupId, segments, {
+      source: requestedAt ? "web-dynamic" : "dynamic",
+      eventId: ["dynamic", String(uid), String(dyn.id)],
+      room,
+      allowed: function () {
+        var config = getConfig();
+        var current = config && currentTarget(config.rooms || [], room);
+        if (!current) return false;
+        if (!requestedAt && !(dyn.type === "DYNAMIC_TYPE_AV" ? isVideoEnabled(current, config) : isDynamicEnabled(current, config))) return false;
+        return allowedQQText(segments[0].data.text, roomSetting(current, "moderationBlockedWords", config));
+      },
+      occurredAt: requestedAt || publishedAt,
+      expiresAt: requestedAt ? requestedAt + 30_000 : Math.min(now + 20_000, publishedAt ? publishedAt + DYNAMIC_WINDOW_MS : Infinity)
+    });
   }
 
   // 动态类型 -> 中文动作描述（用于转发文案）
@@ -88,11 +85,9 @@ function createDynamicsMonitor(napcatClient, getConfig) {
       duration: roomSetting(room, "showVideoDuration", config) !== false,
       desc: roomSetting(room, "showVideoDesc", config) !== false,
       cover: roomSetting(room, "showVideoCover", config) !== false,
-      videoInline: roomSetting(room, "videoCoverInline", config) !== false,
       // 图文动态
       text: roomSetting(room, "showDynamicText", config) !== false,
-      pic: roomSetting(room, "showDynamicPic", config) !== false,
-      dynamicInline: roomSetting(room, "dynamicPicInline", config) !== false
+      pic: roomSetting(room, "showDynamicPic", config) !== false
     };
   }
 
@@ -153,11 +148,7 @@ function createDynamicsMonitor(napcatClient, getConfig) {
     return [];
   }
 
-  // ===== 手动转发的按群去重标记 =====
-  // 手动转发只发一个群，若直接写入按 UID 的全局去重集合，同主播其它监听群
-  // 会被自动轮询跳过、永远收不到该动态。因此手动转发记录到
-  // runtime.dynamicManual[uid] = [{ id, gid }]，自动轮询发送时跳过
-  // "该群已手动收到"的目标群，其余群正常转发。
+  // 保留旧的 dynamicManual 格式，自动与手动转发均按群写入成功记录。
   function ensureManualMap(config) {
     if (!config.runtime || typeof config.runtime !== "object") config.runtime = {};
     if (!config.runtime.dynamicManual || typeof config.runtime.dynamicManual !== "object") {
@@ -180,9 +171,21 @@ function createDynamicsMonitor(napcatClient, getConfig) {
     var manualMap = ensureManualMap(config);
     var list = manualMap[String(uid)];
     if (!Array.isArray(list)) list = [];
+    if (hasManualMarker(manualMap, uid, dynId, groupId)) return;
     list.push({ id: String(dynId), gid: String(groupId || "") });
     if (list.length > 200) list = list.slice(list.length - 200);
     manualMap[String(uid)] = list;
+  }
+
+  function saveDelivery(room, uid, dynamicId) {
+    return withConfigLock(function () {
+      var config = getConfig();
+      if (!config) return;
+      markManualForwarded(config, uid, dynamicId, room.groupId);
+      var current = currentTarget(config.rooms || [], room);
+      if (current && !current.uid) current.uid = uid;
+      saveConfig(config);
+    });
   }
 
   // 该监听对象是否开启动态转发（图文/普通动态，个性化设置优先，缺省跟随全局）
@@ -201,28 +204,21 @@ function createDynamicsMonitor(napcatClient, getConfig) {
   async function ensureUid(room) {
     if (room.uid) return String(room.uid);
     if (room.roomId) {
-      var uid = await resolveUidByRoomId(room.roomId);
-      if (uid) room.uid = uid;
-      return uid;
+      return resolveUidByRoomId(room.roomId);
     }
     return null;
   }
 
-  /**
-   * 执行一轮动态检查：对所有开启动态转发的对象，按 UID 去重拉取，转发到对应群。
-   * 全程持有配置互斥锁：与直播状态检查等长周期读改写任务串行，
-   * 避免本模块 finally 里的 saveConfig 用旧快照回滚 runtime.status（导致重复开播通知）
-   * 或被回滚 runtime.dynamic（导致重复转发）。
-   */
   function checkAndForward() {
-    return withConfigLock(function () { return runCheckAndForward(); });
+    if (!runningCheck) runningCheck = runCheckAndForward().finally(() => { runningCheck = null; });
+    return runningCheck;
   }
 
   async function runCheckAndForward() {
     var config = getConfig();
     if (!config) return { checked: 0, dynChecked: 0, videoChecked: 0, forwarded: 0, forwardedDynamic: 0, forwardedVideo: 0, errors: 0, skipped: "no_config" };
 
-    var rooms = config.rooms || [];
+    var rooms = (config.rooms || []).map(room => ({ ...room }));
     // 两个独立开关：图文/普通动态(dynamicNotify) 与 投稿视频(videoNotify)
     var dynRooms = rooms.filter(function (r) { return isDynamicEnabled(r, config); });
     var videoRooms = rooms.filter(function (r) { return isVideoEnabled(r, config); });
@@ -236,15 +232,13 @@ function createDynamicsMonitor(napcatClient, getConfig) {
     }
     console.log("[动态] 开始检查（图文动态对象 " + dynRooms.length + " 个，投稿视频对象 " + videoRooms.length + " 个）...");
 
-    // 确保 runtime 结构存在（防止写入时 TypeError）
-    if (!config.runtime || typeof config.runtime !== "object") { config.runtime = {}; }
-    if (!config.runtime.dynamic || typeof config.runtime.dynamic !== "object") { config.runtime.dynamic = {}; }
-    var records = config.runtime.dynamic || {};
-    var manualMap = ensureManualMap(config);
+    var records = config.runtime?.dynamic || {};
+    var manualMap = config.runtime?.dynamicManual || {};
     var forwarded = 0;       // 总数（兼容）
     var dynForwarded = 0;    // 图文动态转发数
     var videoForwarded = 0;  // 投稿视频转发数
     var errors = 0;
+    var groupAttempts = new Map();
 
     try {
       // ===== 按 UID 分组（区分图文群 / 视频群），同一主播只拉取一次动态 =====
@@ -286,6 +280,7 @@ function createDynamicsMonitor(napcatClient, getConfig) {
           // ===== 去重：已转发动态 id 集合 =====
           var forwardedSet = getForwardedSet(records, uidStr);
           var nowMs = Date.now();
+          var resumeAfter = napcatClient?.qqOutbox?.control().resumeAfter || 0;
           var fresh = [];
           for (var di = 0; di < dynamics.length; di++) {
             var did = String(dynamics[di].id);
@@ -297,74 +292,63 @@ function createDynamicsMonitor(napcatClient, getConfig) {
             if (dynamics[di].ts && (nowMs - dynamics[di].ts * 1000) > DYNAMIC_WINDOW_MS) {
               continue;
             }
-            // 已转发集合去重：只要转发过的 id 一律不再转发
+            if (resumeAfter && Number(dynamics[di].ts || 0) * 1000 < resumeAfter) continue;
+            // 旧版本仅记录 UID 级去重，保留这些成功记录。
             if (forwardedSet.indexOf(did) !== -1) {
               continue;
             }
-            fresh.push(dynamics[di]);
+            var targetsForItem = dynamics[di].type === "DYNAMIC_TYPE_AV" ? videoTargets : dynTargets;
+            var remaining = targetsForItem.filter(room =>
+              !hasManualMarker(manualMap, uidStr, did, room.groupId) &&
+              !napcatClient?.qqOutbox?.hasDelivery("group:" + room.groupId, ["dynamic", uidStr, did]))
+              .map(room => ({ room, segments: buildDynamicMessage(room, dynamics[di], config) }))
+              .filter(target => target.segments);
+            if (remaining.length) fresh.push({ dynamic: dynamics[di], targets: remaining });
           }
           console.log("[动态] uid=" + uidStr + " 动态" + dynamics.length + "条, 已转发" + forwardedSet.length + "条, 待转发=" + fresh.length);
           // 按发布时间排序，从旧到新转发，保持阅读顺序
-          fresh.sort(function (a, b) { return (a.ts || 0) - (b.ts || 0); });
+          fresh.sort(function (a, b) { return (a.dynamic.ts || 0) - (b.dynamic.ts || 0); });
           if (fresh.length > MAX_FORWARD_PER_ROUND) {
             fresh = fresh.slice(fresh.length - MAX_FORWARD_PER_ROUND);
           }
 
           // 转发：按动态类型分流到对应开关的群
           for (var fi = 0; fi < fresh.length; fi++) {
-            var dyn = fresh[fi];
-            // 视频投稿 -> 投稿视频开关的群；其它 -> 图文动态开关的群
-            var targets = (dyn.type === "DYNAMIC_TYPE_AV") ? videoTargets : dynTargets;
-            if (!targets || targets.length === 0) {
-              // 无对应开关的群：不转发、也不去重（等用户开启对应开关后下轮再转）
-              continue;
-            }
-            var sendResults = [];
+            var { dynamic: dyn, targets } = fresh[fi];
             for (var gi = 0; gi < targets.length; gi++) {
-              var gr = targets[gi];
-              // 该群已通过"手动转发"收到过这条动态：跳过，其余群正常转发
-              if (hasManualMarker(manualMap, uidStr, dyn.id, gr.groupId)) continue;
-              // 按该对象的投稿选项发送（时长/简介/封面/合并）
-              var sentOk = await sendDynamic(gr.groupId, dyn, getForwardOpts(gr, config));
-              if (sentOk) {
+              var { room: gr, segments } = targets[gi];
+              var group = String(gr.groupId);
+              var count = groupAttempts.get(group) || 0;
+              if (count >= MAX_FORWARD_PER_GROUP_PER_ROUND) continue;
+              groupAttempts.set(group, count + 1);
+              try {
+                var delivery = await sendDynamic(gr, dyn, segments, uidStr);
+                await saveDelivery(gr, uidStr, dyn.id);
+                if (delivery?.duplicate) continue;
                 forwarded++;
                 if (dyn.type === "DYNAMIC_TYPE_AV") {
                   videoForwarded++;
                 } else {
                   dynForwarded++;
                 }
-                console.info("[动态] 已转发到群 " + gr.groupId + "：" + (DYNAMIC_TYPE_LABEL[dyn.type] || "发布了新动态") +
-                  "：" + briefText(dyn.text, 60) + "（动态 " + dyn.id + "）");
-              } else {
-                errors++;
+                console.info("[动态] 已转发至群 %s，动态 %s", gr.groupId, dyn.id);
+              } catch (error) {
+                if (!["QQ_PAUSED", "QQ_EXPIRED", "QQ_UNAUTHORIZED", "QQ_STOPPED"].includes(error?.code)) {
+                  errors++;
+                  console.warn("[动态] 群 %s 动态 %s 处理失败 [%s]", gr.groupId, dyn.id, error?.code || "UNKNOWN");
+                }
               }
-              sendResults.push(sentOk);
             }
-            // 全部群发送失败（多为 NapCat/网络瞬时故障）时不计入去重，下一轮自动重试；
-            // 只要有一群成功就去重，避免个别群永久失败导致已成功群反复收到重复消息。
-            var allFailed = sendResults.length > 0 && sendResults.every(function (ok) { return !ok; });
-            var fid = String(dyn.id);
-            if (!allFailed && forwardedSet.indexOf(fid) === -1) forwardedSet.push(fid);
           }
-          // 持久化：已转发集合写入 records（限制长度，防无限增长）
-          if (forwardedSet.length > 200) {
-            forwardedSet = forwardedSet.slice(forwardedSet.length - 200);
-          }
-          records[uidStr] = forwardedSet;
         } catch (e) {
           errors++;
           var emsg = (e && e.message) ? String(e.message) : "未知错误";
           console.error("[动态] uid=" + uidStr + " 处理失败：" + emsg + (emsg.indexOf("风控") !== -1 ? "（临时风控，下轮自动重试）" : ""));
         }
       }
-    } finally {
-      // 无条件持久化：无论本轮转发成功、失败、或部分对象出错，
-      // 都把最新的去重记录与 uid 缓存落盘，防止重启后重复转发
-      try {
-        saveConfig(config);
-      } catch (se) {
-        console.error("[动态] 保存配置失败");
-      }
+    } catch (_) {
+      errors++;
+      console.warn("[动态] 动态轮询未完成");
     }
 
     console.log("[动态] 检查完成：图文转发 " + dynForwarded + " 条，投稿转发 " + videoForwarded + " 条，错误 " + errors + " 个");
@@ -443,18 +427,13 @@ function createDynamicsMonitor(napcatClient, getConfig) {
     }
   }
 
-  /**
-   * 手动转发某对象最新一条（动态或视频投稿），并计入去重记录。
-   * 与自动检查一样持有配置互斥锁，避免发送期间的旧快照落盘回滚 runtime。
-   */
-  async function forwardLatest(room, picker, failMsg) {
-    return withConfigLock(function () { return runForwardLatest(room, picker, failMsg); });
-  }
-
-  async function runForwardLatest(room, picker, failMsg) {
+  async function forwardLatest(room, picker, failMsg, requestedAt = Date.now()) {
     var config = getConfig();
     if (!config) return { ok: false, message: "配置读取失败" };
     if (!room || !room.groupId) return { ok: false, message: "该对象未配置QQ群号" };
+    var current = currentTarget(config.rooms, room);
+    if (!current) return { ok: false, message: "监听对象已变更，请刷新后重试" };
+    room = { ...current };
     if (!config.dynamicCookie || typeof config.dynamicCookie !== "string" || config.dynamicCookie.length === 0) {
       return { ok: false, message: "未配置B站Cookie，无法转发" };
     }
@@ -467,35 +446,26 @@ function createDynamicsMonitor(napcatClient, getConfig) {
     }
     var dyn = latestRes.dynamic;
 
-    // 按该对象的投稿选项发送（时长/简介/封面/合并）
-    var sentOk = await sendDynamic(room.groupId, dyn, getForwardOpts(room, config));
-    if (!sentOk) {
-      // 发送失败不计入去重记录，用户稍后重试或下一轮自动转发都不会丢失
-      return { ok: false, message: "消息发送失败（NapCat 不可用或群消息被拒），请稍后重试" };
+    var runtime = getConfig()?.runtime;
+    if (getForwardedSet(runtime?.dynamic || {}, uid).includes(String(dyn.id)) ||
+        hasManualMarker(runtime?.dynamicManual || {}, uid, dyn.id, room.groupId)) {
+      return { ok: true, duplicate: true, dynamic: dyn, uid: String(uid) };
     }
-    console.info("[动态] 已手动转发到群 " + room.groupId + "：" + (DYNAMIC_TYPE_LABEL[dyn.type] || "发布了新动态") +
-      "：" + briefText(dyn.text, 60) + "（动态 " + dyn.id + "）");
-
-    // 计入按群去重标记，避免自动监测重复转发到本群；
-    // 注意不写入按 UID 的全局去重集合——同主播的其它监听群仍需自动转发这条动态。
-    try {
-      markManualForwarded(config, uid, dyn.id, room.groupId);
-      saveConfig(config);
-    } catch (se) {
-      console.error("[动态] 保存去重记录失败");
-    }
-
-    return { ok: true, dynamic: dyn, uid: String(uid) };
+    var segments = buildDynamicMessage(room, dyn, config);
+    if (!segments) throw new QQSendError("QQ_CONTENT", "动态文案命中 QQ 出站规则");
+    var delivery = await sendDynamic(room, dyn, segments, uid, requestedAt);
+    await saveDelivery(room, uid, dyn.id);
+    return { ok: true, duplicate: !!delivery?.duplicate, dynamic: dyn, uid: String(uid) };
   }
 
   // 转发最新一条动态
-  function forwardLatestForRoom(room) {
-    return forwardLatest(room, getLatestDynamic, "暂无动态可转发");
+  function forwardLatestForRoom(room, requestedAt) {
+    return forwardLatest(room, getLatestDynamic, "暂无动态可转发", requestedAt);
   }
 
   // 转发最新一条视频投稿
-  function forwardLatestVideoForRoom(room) {
-    return forwardLatest(room, getLatestVideo, "暂无视频投稿可转发");
+  function forwardLatestVideoForRoom(room, requestedAt) {
+    return forwardLatest(room, getLatestVideo, "暂无视频投稿可转发", requestedAt);
   }
 
   return {

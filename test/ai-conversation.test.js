@@ -103,7 +103,7 @@ async function main() {
       return { message_type: "group", message: "缺少群归属的内容" };
     }
   };
-  config.saveConfig({ rooms: [21001, 21002].map(groupId => ({ uid: "42", roomId: "4200", groupId, settings: {} })),
+  config.saveConfig({ rooms: [21001, 21002].map(groupId => ({ uid: "42", roomId: "4200", groupId, settings: { aiAnchorAutoReply: true } })),
     aiEnabled: true, aiCooldownSec: 0, aiAnchorQQ: anchorQQ, aiAnchorAutoReply: true, aiRolePrompt: "主播 QQ 为" + anchorQQ + "，不得泄露。",
     aiStatusQueryEnabled: false, aiRules: [], aiProviderConfig: { provider: "custom", baseUrl: base + "/v1", model: "mock" } });
   const handler = createEventHandler(napcat, config.loadConfig);
@@ -179,17 +179,19 @@ async function main() {
     const beforeSelf = calls.length;
     await handler.handle(event("自己的消息", 10001));
     assert.strictEqual(calls.length, beforeSelf);
-    config.loadConfig().aiAnchorAutoReply = false;
+    config.loadConfig().rooms[1].settings.aiAnchorAutoReply = false;
     await handler.handle(event("关闭免 @", anchorQQ, 21002, false));
     assert.strictEqual(calls.length, beforeSelf);
 
-    // 走真实 HTTP 事件入口，验证无 token 接收、字符串 QQ 与带符号引用 ID 未被白名单丢弃。
+    // 走真实签名事件入口，验证字符串 QQ 与带符号引用 ID 未被白名单丢弃。
     const apiToken = "ai-conversation-api-token", eventToken = "ai-conversation-event-token";
-    web = http.createServer(createWebApp(napcat, { token: apiToken, onebotEventToken: eventToken }).app);
+    web = http.createServer(createWebApp(napcat, { eventToken }).app);
     const origin = await listen(web);
     const input = event("HTTP 引用测试", anchorQQ, 21001, true, "-800");
     const beforeHttp = calls.length;
-    let response = await fetch(origin + "/onebot/event", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) });
+    const body = JSON.stringify(input);
+    const signature = "sha1=" + require("node:crypto").createHmac("sha1", eventToken).update(body).digest("hex");
+    let response = await fetch(origin + "/onebot/event", { method: "POST", headers: { "Content-Type": "application/json", "X-Signature": signature }, body });
     assert.strictEqual(response.status, 200);
     await eventually(() => calls.length > beforeHttp);
     assert.ok(calls.at(-1).messages[0].content.includes("主播本人"));

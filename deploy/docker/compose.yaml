@@ -1,0 +1,58 @@
+x-runtime: &runtime
+  restart: unless-stopped
+  stop_grace_period: 35s
+  shm_size: 512mb
+  ulimits:
+    core: 0
+
+x-build: &build
+  context: .
+  args:
+    NAPCAT_IMAGE: ${NAPCAT_IMAGE:-mlikiowa/napcat-docker:latest}
+    NODE_IMAGE: ${NODE_IMAGE:-node:22-bookworm-slim}
+    APP_VERSION: "1.2.1"
+
+services:
+  napcat:
+    <<: *runtime
+    image: ${NAPCAT_RUNTIME_IMAGE:-stream-robot-napcat:local}
+    build: *build
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      ACCOUNT: ${ACCOUNT:-}
+      STREAM_ROBOT_SERVICE: napcat
+      ONEBOT_EVENT_PORT: "3002"
+    ports:
+      - "${NAPCAT_BIND_ADDRESS:-127.0.0.1}:${NAPCAT_WEBUI_PORT:-6099}:6099"
+    volumes:
+      - ./data/napcat:/app/napcat/config
+      - ./data/QQ:/app/.config/QQ
+      - ./data/plugins:/app/napcat/plugins
+
+  stream-robot:
+    <<: *runtime
+    image: ${STREAM_ROBOT_IMAGE:-stream-robot:local}
+    build: *build
+    depends_on:
+      napcat:
+        condition: service_healthy
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      STREAM_ROBOT_SERVICE: bot
+      STREAM_ROBOT_UPDATE_MODE: image
+      WEB_HOST: 0.0.0.0
+      WEB_PORT: "3001"
+      ONEBOT_EVENT_PORT: "3002"
+      STREAM_ROBOT_DATA_DIR: /opt/stream-robot/data
+      NAPCAT_HTTP_URL: http://napcat:3000
+      CHECK_INTERVAL: ${CHECK_INTERVAL:-30000}
+      LOCAL_OCR_TIMEOUT_MS: ${LOCAL_OCR_TIMEOUT_MS:-20000}
+      STREAM_ROBOT_AI_CONTEXT_PERSIST: ${STREAM_ROBOT_AI_CONTEXT_PERSIST:-1}
+      QQ_SEND_PAUSED: ${QQ_SEND_PAUSED:-0}
+      QQ_TEST_GROUPS: ${QQ_TEST_GROUPS:-}
+    ports:
+      - "${BOT_BIND_ADDRESS:-127.0.0.1}:${BOT_PORT:-3001}:3001"
+    volumes:
+      - ./data/bot:/opt/stream-robot/data
+      - ./data/napcat:/app/napcat/config:ro
+      - ./data/QQ:/app/.config/QQ:ro

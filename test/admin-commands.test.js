@@ -78,7 +78,9 @@ const adminCommands = createAdminCommands({
   napcatClient, log: logger, reboot, getConfig: configStore.loadConfig,
   now: () => clock, uptime: () => 120, getCheckInterval: () => 120000
 });
-const server = createWebApp(napcatClient, { eventToken: token, adminCommands }).app.listen(0, "127.0.0.1");
+const testDashboardPassword = "admin-commands-test-dashboard";
+const testDashboardAuth = "Basic " + Buffer.from("admin:" + testDashboardPassword).toString("base64");
+const server = createWebApp(napcatClient, { eventToken: token, adminCommands, dashboardPassword: testDashboardPassword }).app.listen(0, "127.0.0.1");
 let messageId = 30000;
 
 async function main() {
@@ -107,7 +109,7 @@ async function main() {
       } };
     }
     const response = await fetch(origin + "/api" + route, {
-      method, headers: { "Content-Type": "application/json", Origin: origin }, body: JSON.stringify(body)
+      method, headers: { "Content-Type": "application/json", Origin: origin, Authorization: testDashboardAuth }, body: JSON.stringify(body)
     });
     return { status: response.status, json: await response.json() };
   }
@@ -121,8 +123,9 @@ async function main() {
     const headers = { "Content-Type": "application/json" };
     if (signed) headers["X-Signature"] = "sha1=" + createHmac("sha1", token).update(body).digest("hex");
     const response = await fetch(origin + route, { method: "POST", headers, body: mutate ? body + " " : body });
-    assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), { status: "ok" });
+    const valid = signed && !mutate;
+    assert.equal(response.status, valid ? 200 : 403);
+    assert.deepEqual(await response.json(), { status: valid ? "ok" : "invalid_signature" });
   }
 
   assert.equal((await api("/rooms", "POST", { settings: { adminModeEnabled: true } })).status, 400);
@@ -174,7 +177,8 @@ async function main() {
 
   await event("/status");
   assert.equal(outgoing.at(-1)[1], 22001);
-  assert.match(outgoing.at(-1)[2], /v1\.2\.0 运行中.*2 分.*\n监听对象 主监听/);
+  assert.ok(outgoing.at(-1)[2].startsWith("Stream Robot v" + require("../package.json").version + " "));
+  assert.match(outgoing.at(-1)[2], /运行中.*2 分.*\n监听对象 主监听/);
   assert.match(outgoing.at(-1)[2], /每 120 秒/);
   assert.doesNotMatch(outgoing.at(-1)[2], /其他监听/);
   const statusConfig = configStore.loadConfig();
@@ -288,8 +292,10 @@ async function main() {
   let rateLimited = false;
   for (let offset = 0; offset < 600 && !rateLimited; offset += 30) {
     const statuses = await Promise.all(Array.from({ length: 30 }, async () => {
+      const body = '{"post_type":"meta_event"}';
+      const signature = "sha1=" + createHmac("sha1", token).update(body).digest("hex");
       const response = await fetch(origin + "/onebot/event", {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: '{"post_type":"meta_event"}'
+        method: "POST", headers: { "Content-Type": "application/json", "X-Signature": signature }, body
       });
       await response.json();
       return response.status;
@@ -459,7 +465,7 @@ async function verifyStandaloneRestart(room, dockerRole, foreground = false) {
     assert.match(messages[0], /即将重新启动/);
     const logAfterRestart = createBotLog(path.join(restartData, "admin", "log"));
     assert.match(logAfterRestart.page("Notification", 1, "/show log"), /Bot 正在退出/);
-    await send("/help", token, 40002, dockerRole ? 403 : 200);
+    await send("/help", token, 40002, 403);
     await send("/help", newToken, 40003);
     await eventually(() => messages.length > 1);
     assert.equal(messages.length, 2);

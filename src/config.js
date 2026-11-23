@@ -179,7 +179,7 @@ const DEFAULT_CONFIG = {
   aiPokeReply: "别戳啦~我在呢",
   aiRolePrompt: DEFAULT_AI_ROLE_PROMPT,
   aiAnchorQQ: "",
-  aiAnchorAutoReply: true,
+  aiAnchorAutoReply: false,
   aiCooldownSec: 60,
   // 默认为开启，保持已使用“今日三餐”的现有群不受升级影响；可在 WebUI 关闭。
   todayMealEnabled: true,
@@ -399,6 +399,8 @@ function isSafeKey(key) {
 // ===== 每对象个性化设置（settings）白名单 =====
 // 这些键与全局配置同名，room.settings 中设置了就用对象的值，否则跟随全局
 const SETTINGS_KEYS = {
+  qqNotificationsEnabled: "bool",
+  aiPokeEnabled: "bool",
   atAllLive: "bool",
   atAllOffline: "bool",
   liveNotify: "bool",
@@ -638,6 +640,10 @@ function roomSetting(room, key, config) {
   return undefined;
 }
 
+function qqTestGroups(value = process.env.QQ_TEST_GROUPS) {
+  return new Set(String(value || "").split(/[\s,，]+/).filter(id => /^[1-9]\d{4,9}$/.test(id)));
+}
+
 /**
  * 清理 runtime.status，防止 prototype pollution
  */
@@ -756,10 +762,7 @@ function rememberAuthVersion(config) {
 }
 
 // ===== 配置读改写互斥锁 =====
-// 直播状态检查、动态转发、粉丝采样都是"loadConfig → 处理 → saveConfig"的长周期任务。
-// 若并发执行，后保存者会用自己加载时的旧快照回滚先保存者刚写入的 runtime 状态
-// （如开播通知的 __notified 标记、动态去重记录），表现为监听列表过多时重复通知/重复转发
-// （列表越多单轮耗时越长，任务交叠概率越大）。把整个检查周期串行化即可消除。
+// 串行提交配置写入，避免某个轮询用早先读取的配置覆盖随后提交的运行状态。
 var _configLockTail = Promise.resolve();
 function withConfigLock(task) {
   var run = _configLockTail.then(function () { return task(); });
@@ -840,7 +843,7 @@ function loadConfig() {
       aiPokeReply: typeof parsed.aiPokeReply === "string" ? parsed.aiPokeReply : "",
       aiRolePrompt: typeof parsed.aiRolePrompt === "string" ? parsed.aiRolePrompt.slice(0, 4000) : DEFAULT_AI_ROLE_PROMPT,
       aiAnchorQQ: (parseAnchorQQs(parsed.aiAnchorQQ) || []).join(","),
-      aiAnchorAutoReply: typeof parsed.aiAnchorAutoReply === "boolean" ? parsed.aiAnchorAutoReply : true,
+      aiAnchorAutoReply: parsed.aiAnchorAutoReply === true,
       aiCooldownSec: typeof parsed.aiCooldownSec === "number" && parsed.aiCooldownSec >= 0 ? parsed.aiCooldownSec : 60,
       todayMealEnabled: typeof parsed.todayMealEnabled === "boolean" ? parsed.todayMealEnabled : true,
       todayMealCooldownSec: typeof parsed.todayMealCooldownSec === "number" && parsed.todayMealCooldownSec >= 0 ? parsed.todayMealCooldownSec : 3,
@@ -1016,6 +1019,7 @@ function scheduleConfigSaveRetry(config, attempt) {
 }
 
 module.exports = {
+  qqTestGroups,
   CONFIG_PATH: CONFIG_PATH,
   loadConfig: loadConfig,
   saveConfig: saveConfig,

@@ -19,6 +19,7 @@ const { DRINKS, isTodayDrinkCommand, getTodayDrinkReply } = require("./today-dri
 const { qqId, messageId, senderIdentity, messageText, buildUserContent, createConversationStore } = require("./ai-conversation");
 const { createModerator } = require("./moderation");
 const { isRoomAdmin, parseAdminCommand } = require("./admin-commands");
+const { allowedQQText, allowedQQImage } = require("./qq-content");
 
 function normalizeText(value) {
   return String(value || "")
@@ -441,7 +442,7 @@ function createEventHandler(napcatClient, getConfig, dynamicsMonitor, saveRuntim
   cleaner.unref && cleaner.unref(); // 不阻止进程退出
 
   // 发送文本回复；群消息场景可引用触发这次回复的原消息。
-  function sendReply(gid, reply, replyMessageId) {
+  function sendReply(gid, reply, replyMessageId, metadata) {
     var text = typeof reply === "string" ? reply : (reply && typeof reply.text === "string" ? reply.text : "");
     var imageUrl = reply && typeof reply === "object" && typeof reply.imageUrl === "string" ? reply.imageUrl : "";
     var imageFile = reply && typeof reply === "object" && typeof reply.imageFile === "string" ? reply.imageFile : "";
@@ -460,8 +461,9 @@ function createEventHandler(napcatClient, getConfig, dynamicsMonitor, saveRuntim
     } else if (imageUrl) {
       segments.push({ type: "image", data: { url: imageUrl } });
     }
-    return napcatClient.sendGroupMsg(gid, segments)
+    return napcatClient.sendGroupMsg(gid, segments, metadata)
       .then(function (result) {
+        if (result?.duplicate) return false;
         if (result && result.message_id != null) conversations.cacheMessage(gid, result.message_id, text, true);
         return true;
       })
@@ -472,7 +474,7 @@ function createEventHandler(napcatClient, getConfig, dynamicsMonitor, saveRuntim
   }
 
   // 处理单条事件
-  function processEvent(payload) {
+  function processEvent(payload, receivedAt = Date.now()) {
     try {
       if (!payload || typeof payload !== "object") return Promise.resolve();
       var config = getConfig();
@@ -480,6 +482,33 @@ function createEventHandler(napcatClient, getConfig, dynamicsMonitor, saveRuntim
 
       var gid = payload.group_id;
       if (!gid) return Promise.resolve();
+      if (napcatClient.qqOutbox?.control().paused) return Promise.resolve();
+      var occurredAt = Number.isSafeInteger(payload.time) && payload.time > 0 ? payload.time * 1000 : receivedAt;
+      // Allow for the upstream event's second precision at the moment of capture.
+      var expiresAt = Math.min(occurredAt + 60_000, receivedAt + 45_000);
+      if (Date.now() >= expiresAt || occurredAt > receivedAt + 30_000) return Promise.resolve();
+      var anchorWithoutMention = false;
+      function replyToEvent(reply, replyId, source = "qq-reply") {
+        var id = messageId(payload.message_id);
+        return sendReply(gid, reply, replyId, { source, room, occurredAt, expiresAt, dedupeMs: 120_000,
+          allowed: function () {
+            var latest = getConfig();
+            var target = findRoomByGroup(latest, gid);
+            if (!target) return false;
+            if ((source === "ai" || source === "monitor-reply") &&
+                (!allowedQQText(reply.text || reply, roomSetting(target, "moderationBlockedWords", latest)) ||
+                 reply.imageUrl && !allowedQQImage(reply.imageUrl))) return false;
+            var aiEnabled = roomSetting(target, "aiEnabled", latest) === true;
+            if (source === "poke") return aiEnabled && target.settings?.aiPokeEnabled === true;
+            if (anchorWithoutMention && (!aiEnabled || target.settings?.aiAnchorAutoReply !== true ||
+                senderIdentity(payload, roomSetting(target, "aiAnchorQQ", latest)) !== "anchor")) return false;
+            if (source === "ai" || source === "qq-reply") return aiEnabled;
+            if (source === "meal") return roomSetting(target, "todayMealEnabled", latest) === true;
+            if (source === "drink") return roomSetting(target, "todayDrinkEnabled", latest) === true;
+            return true;
+          },
+          eventId: id ? ["reply", id] : payload.time ? ["poke", payload.time, payload.user_id] : undefined });
+      }
       // 找到该群对应的监听对象（QQ 群唯一）
       var room = findRoomByGroup(config, gid);
       if (!room) return Promise.resolve();
@@ -492,7 +521,9 @@ function createEventHandler(napcatClient, getConfig, dynamicsMonitor, saveRuntim
       if (payload.post_type === "notice" && payload.notice_type === "notify" &&
           payload.sub_type === "poke") {
         // 戳一戳仍属于 AI 托管功能，状态查询开关不影响它。
-        if (roomSetting(room, "aiEnabled", config) !== true) return Promise.resolve();
+        if (roomSetting(room, "aiEnabled", config) !== true || room.settings?.aiPokeEnabled !== true || !pokeReplyText) {
+          return Promise.resolve();
+        }
         return getSelfId().then(function (sid) {
           if (!sid) return;
           var targetId = String(payload.target_id != null ? payload.target_id : "");
@@ -500,7 +531,7 @@ function createEventHandler(napcatClient, getConfig, dynamicsMonitor, saveRuntim
           if (!targetId || targetId !== sid) return;
           if (!canReply(gid, "poke", cooldownSec)) return;
           console.log("[AI托管] 群 " + gid + "：收到戳一戳（用户 " + String(payload.user_id || "?") + "），回复预设文案");
-          return sendReply(gid, pokeReplyText);
+          return replyToEvent(pokeReplyText, undefined, "poke");
         });
       }
 
@@ -521,7 +552,7 @@ function createEventHandler(napcatClient, getConfig, dynamicsMonitor, saveRuntim
           var aiEnabled = roomSetting(room, "aiEnabled", config) === true;
           var anchorQQ = roomSetting(room, "aiAnchorQQ", config) || "";
           var identity = senderIdentity(payload, anchorQQ);
-          var anchorAuto = aiEnabled && identity === "anchor" && roomSetting(room, "aiAnchorAutoReply", config) === true;
+          var anchorAuto = aiEnabled && identity === "anchor" && room.settings?.aiAnchorAutoReply === true;
           var quotedSegment = msg.find(function (seg) { return seg && seg.type === "reply"; });
           var quotedCache = quotedSegment && conversations.getMessage(gid, quotedSegment.data && quotedSegment.data.id);
           var atMe = msg.some(function (seg) {
@@ -530,9 +561,13 @@ function createEventHandler(napcatClient, getConfig, dynamicsMonitor, saveRuntim
           });
           // 普通群聊仅留在短期本地引用缓存，不主动提交给模型。
           if (aiEnabled) conversations.cacheMessage(gid, payload.message_id, messageText(msg), false);
-          if (!atMe && !anchorAuto && !(aiEnabled && quotedCache && quotedCache.bot)) return;
           var replyMessageId = payload.message_id;
           var userText = getAtMessageText(msg);
+          var explicitCommand = userText.startsWith("/") && !msg.some(seg => seg?.type !== "text") &&
+            (getTodayMealType(userText.slice(1)) || isTodayDrinkCommand(userText.slice(1)));
+          if (!atMe && !anchorAuto && !explicitCommand && !(aiEnabled && quotedCache && quotedCache.bot)) return;
+          anchorWithoutMention = anchorAuto && !atMe && !explicitCommand && !quotedCache?.bot;
+          if (explicitCommand) userText = userText.slice(1);
           if (!atMe && !userText && !quotedSegment) return;
 
           // “今日三餐”是确定性本地功能，不依赖 AI 托管或外部图库。
@@ -567,7 +602,7 @@ function createEventHandler(napcatClient, getConfig, dynamicsMonitor, saveRuntim
             console.log("[今日三餐] 群 " + gid + "：用户 " + String(payload.user_id || "?") + " 触发「" +
               todayMealReply.mealType + "」，抽中 " + todayMealReply.mealName);
             persistTodayMealRuntime(config);
-            return sendReply(gid, todayMealReply, replyMessageId);
+            return replyToEvent(todayMealReply, replyMessageId, "meal");
           }
           // “今日饮品”同样是本地确定性功能，不依赖 AI 托管；仅响应规定的三个命令。
           if (isTodayDrinkCommand(userText)) {
@@ -582,7 +617,7 @@ function createEventHandler(napcatClient, getConfig, dynamicsMonitor, saveRuntim
             var todayDrinkReply = getTodayDrinkReply(userText, null, roomSetting(room, "todayDrinkTemplate", config) || DEFAULT_TODAY_DRINK_TEMPLATE, drinkIndex, drinkChoices);
             console.log("[今日饮品] 群 " + gid + "：用户 " + String(payload.user_id || "?") + " 触发饮品抽取，抽中 " + todayDrinkReply.drinkName);
             persistTodayDrinkRuntime(config);
-            return sendReply(gid, todayDrinkReply, replyMessageId);
+            return replyToEvent(todayDrinkReply, replyMessageId, "drink");
           }
           // 主播使用独立冷却，普通成员不能占用主播的回复机会；共用同群队列防并发乱序。
           var replyCooldown = anchorAuto && !atMe ? Math.max(5, Number(cooldownSec) || 0) : cooldownSec;
@@ -592,9 +627,14 @@ function createEventHandler(napcatClient, getConfig, dynamicsMonitor, saveRuntim
           // 直播状态、最新动态和视频投稿必须由实时数据回答，不能交由 AI 猜测。
           return getMonitoringReply(userText, room, config, dynamicsMonitor).then(function (monitoringReply) {
             if (monitoringReply) {
-              console.log("[AI托管] 群 " + gid + "：用户 " + String(payload.user_id || "?") +
-                " 状态查询命中（" + briefText(userText, 40) + "），已回复实时数据");
-              return sendReply(gid, monitoringReply, replyMessageId);
+              if (!allowedQQText(monitoringReply.text || monitoringReply, roomSetting(room, "moderationBlockedWords", config))) {
+                if (atMe || quotedCache?.bot) return replyToEvent(AI_FALLBACK_REPLY, replyMessageId, "monitor-reply");
+                return;
+              }
+              if (monitoringReply.imageUrl && !allowedQQImage(monitoringReply.imageUrl)) {
+                monitoringReply = { ...monitoringReply, imageUrl: "" };
+              }
+              return replyToEvent(monitoringReply, replyMessageId, "monitor-reply");
             }
 
             // 其余 @ 回复、预设规则和自由聊天仍受 AI 托管开关控制。
@@ -603,7 +643,7 @@ function createEventHandler(napcatClient, getConfig, dynamicsMonitor, saveRuntim
             // 只有 @ 而没有文字时，保留原有的自定义欢迎语。
             if (!userText && !quotedSegment) {
               console.log("[AI托管] 群 " + gid + "：用户 " + String(payload.user_id || "?") + " @了机器人，回复欢迎语");
-              return sendReply(gid, atReplyText, replyMessageId);
+              return replyToEvent(atReplyText, replyMessageId);
             }
 
             // 第一层：可编辑的预设规则直接回复，不消耗 AI 额度。
@@ -628,15 +668,21 @@ function createEventHandler(napcatClient, getConfig, dynamicsMonitor, saveRuntim
               return replyPromise.then(async function (reply) {
                 console.log("[AI托管] 群 " + gid + "：用户 " + String(payload.user_id || "?") +
                   " 已完成" + (presetReply ? "预设" : "AI") + "回复");
-                var sent = await sendReply(gid, reply, replyMessageId);
+                var latest = getConfig();
+                var target = findRoomByGroup(latest, gid);
+                if (!target || roomSetting(target, "aiEnabled", latest) !== true) return;
+                if (!allowedQQText(reply, roomSetting(target, "moderationBlockedWords", latest))) {
+                  if (atMe || quotedCache?.bot) return replyToEvent(AI_FALLBACK_REPLY, replyMessageId, "ai");
+                  return;
+                }
+                var sent = await replyToEvent(reply, replyMessageId, "ai");
                 if (sent) conversations.remember(sessionKey, fingerprint, buildUserContent(userText || "请结合引用内容自然回复。", quotedMessage), reply);
               });
             }).catch(function (err) {
               // 第三层：未配置、超时、额度耗尽、服务异常均使用同一兜底文案。
-              console.error("[AI托管] 大模型不可用，已使用兜底回复：" +
-                (err && err.message ? err.message : "未知错误"));
+              console.error("[AI托管] 大模型不可用");
               // 免 @ 的自主回复失败时保持安静，避免服务故障刷屏。
-              if (atMe || (quotedCache && quotedCache.bot)) return sendReply(gid, AI_FALLBACK_REPLY, replyMessageId);
+              if (atMe || (quotedCache && quotedCache.bot)) return replyToEvent(AI_FALLBACK_REPLY, replyMessageId, "ai");
             });
           });
         });
@@ -647,13 +693,13 @@ function createEventHandler(napcatClient, getConfig, dynamicsMonitor, saveRuntim
     return Promise.resolve();
   }
 
-  function enqueueReply(payload) {
+  function enqueueReply(payload, receivedAt) {
     var key = String(payload.group_id);
     var queue = groupQueues.get(key) || { tail: Promise.resolve(), count: 0 };
     if (queue.count >= 20) return Promise.resolve();
     queue.count++;
     groupQueues.set(key, queue);
-    var task = queue.tail.then(function () { return processEvent(payload); });
+    var task = queue.tail.then(function () { return processEvent(payload, receivedAt); });
     queue.tail = task.catch(function () {}).finally(function () {
       queue.count--;
       if (!queue.count && groupQueues.get(key) === queue) groupQueues.delete(key);
@@ -662,7 +708,8 @@ function createEventHandler(napcatClient, getConfig, dynamicsMonitor, saveRuntim
   }
 
   async function handle(payload, authenticated) {
-    if (!payload || payload.post_type !== "message" || payload.message_type !== "group") return processEvent(payload);
+    var receivedAt = Date.now();
+    if (!payload || payload.post_type !== "message" || payload.message_type !== "group") return processEvent(payload, receivedAt);
     var config = getConfig();
     var room = findRoomByGroup(config, payload.group_id);
     if (!room) return;
@@ -689,7 +736,7 @@ function createEventHandler(napcatClient, getConfig, dynamicsMonitor, saveRuntim
     }
     if (conversations.duplicate(payload.group_id, payload.message_id)) return Promise.resolve();
     if (roomSetting(room, "moderationEnabled", config) !== true) {
-      if (!reserved) return enqueueReply(payload);
+      if (!reserved) return enqueueReply(payload, receivedAt);
       return;
     }
     // 群管理在 AI 的串行队列之外执行，慢速模型回复或队列满不会延误文字撤回。
@@ -702,7 +749,7 @@ function createEventHandler(napcatClient, getConfig, dynamicsMonitor, saveRuntim
       settings.aiProviderConfig = room.settings && room.settings.aiProviderConfig;
       settings.globalAiProviderConfig = config.aiProviderConfig;
       return moderator.check(payload, settings).then(function (handled) {
-        if (!handled && !reserved) return enqueueReply(payload);
+        if (!handled && !reserved) return enqueueReply(payload, receivedAt);
       });
     });
   }

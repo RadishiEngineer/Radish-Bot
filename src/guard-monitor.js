@@ -118,6 +118,7 @@ function createGuardMonitor(napcatClient, getConfig, hub) {
 
   // 处理一条弹幕 CMD：提取上舰事件并发送
   async function handleCmd(session, v) {
+    var receivedAt = Date.now();
     var ev = extractGuardEvent(v);
     if (!ev) return;
 
@@ -142,11 +143,18 @@ function createGuardMonitor(napcatClient, getConfig, hub) {
       if (!deduper.claim(deliveryKey)) continue;
       var sent = false;
       try {
-        await napcatClient.sendGroupMsg(room.groupId, message);
+        var eventAt = Number(ev.startTime) * 1000 || receivedAt;
+        var delivery = await napcatClient.sendGroupMsg(room.groupId, message, {
+          source: "guard", room, eventId: key && ["guard", session.actualRoomId, key],
+          occurredAt: eventAt, expiresAt: Math.min(receivedAt, eventAt) + 45_000, dedupeMs: 300_000
+        });
         sent = true;
-        console.info("[上舰监控] 已通知 群" + room.groupId + "：" + text.replace(/\n/g, " "));
+        if (!delivery?.duplicate) console.info("[上舰监控] 已通知 群" + room.groupId);
       } catch (e) {
-        console.error("[上舰监控] 群消息发送失败（群" + room.groupId + "）：" + (e && e.message ? e.message : "未知错误"));
+        sent = Boolean(e?.code);
+        if (!["QQ_PAUSED", "QQ_EXPIRED", "QQ_UNAUTHORIZED", "QQ_STOPPED"].includes(e?.code)) {
+          console.warn("[上舰监控] 群 %s 发送未确认 [%s]", room.groupId, e?.code || "UNKNOWN");
+        }
       } finally {
         // 同一事件再次到达时只补发失败的群。
         deduper.finish(deliveryKey, sent);

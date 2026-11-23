@@ -93,19 +93,25 @@ var loadConfig = require("./config").loadConfig;
 var saveConfig = require("./config").saveConfig;
 var withConfigLock = require("./config").withConfigLock;
 var roomSetting = require("./config").roomSetting;
-var { CONFIG_PATH } = require("./config");
+var { CONFIG_PATH, qqTestGroups } = require("./config");
 var { createBotLog } = require("./bot-log");
 var { createBotRestart, RESTART_EXIT_CODE } = require("./bot-restart");
-var { createAdminCommands, MAX_EVENT_AGE_SEC } = require("./admin-commands");
+var { createAdminCommands, isRoomAdmin, MAX_EVENT_AGE_SEC } = require("./admin-commands");
 
 var WEB_PORT = safeParseInt(process.env.WEB_PORT || "3001", 3001, 1, 65535);
+var ONEBOT_EVENT_PORT = Number(process.env.ONEBOT_EVENT_PORT || 0);
 var WEB_HOST = process.env.WEB_HOST || "127.0.0.1";
 var NAPCAT_HTTP_URL = process.env.NAPCAT_HTTP_URL || "http://127.0.0.1:3000";
 var NAPCAT_TOKEN = String(process.env.NAPCAT_TOKEN || "").trim();
 var ENV_CHECK_INTERVAL = safeParseInt(process.env.CHECK_INTERVAL || "30000", 30000, 10000, 3600000);
 var dockerSupervised = process.env.STREAM_ROBOT_UPDATE_MODE === "image" &&
   ["bot", "combined"].includes(process.env.STREAM_ROBOT_SERVICE);
-var dashboardPassword = dockerSupervised ? String(process.env.STREAM_ROBOT_WEBUI_PASSWORD || "") : "";
+var dashboardPassword = String(process.env.STREAM_ROBOT_WEBUI_PASSWORD || "");
+if (!Number.isSafeInteger(ONEBOT_EVENT_PORT) || ONEBOT_EVENT_PORT < 0 || ONEBOT_EVENT_PORT > 65535 ||
+    ONEBOT_EVENT_PORT === WEB_PORT) {
+  console.error("ONEBOT_EVENT_PORT 必须使用与 WEB_PORT 不同的有效端口，或留空。");
+  process.exit(1);
+}
 
 function effectiveCheckInterval(config) {
   return config?.checkInterval || ENV_CHECK_INTERVAL;
@@ -124,6 +130,10 @@ if (!isLoopbackHost(WEB_HOST) && !(dockerSupervised && WEB_HOST === "0.0.0.0")) 
 }
 if (dockerSupervised && dashboardPassword.length < 24) {
   console.error("Docker Bot 缺少后台登录口令，请使用发布包中的 Docker 托管器启动。");
+  process.exit(1);
+}
+if (!dockerSupervised && dashboardPassword && dashboardPassword.length < 24) {
+  console.error("STREAM_ROBOT_WEBUI_PASSWORD 必须至少 24 个字符。");
   process.exit(1);
 }
 if (dockerSupervised && String(process.env.ONEBOT_EVENT_TOKEN || "").trim().length < 16) {
@@ -160,7 +170,79 @@ try {
   napcatBaseUrl = "http://127.0.0.1:3000";
 }
 
-var napcatClient = new NapCatClient({ baseUrl: napcatBaseUrl, token: NAPCAT_TOKEN });
+var testGroups = qqTestGroups();
+var qqStateDirectory = path.dirname(CONFIG_PATH);
+function qqUpdateState() {
+  try {
+    fs.statSync(path.join(qqStateDirectory, ".qq-update-hold"));
+    return { held: true };
+  } catch (error) {
+    if (error.code !== "ENOENT") return { held: true };
+  }
+  var resumedAt = 0;
+  try {
+    resumedAt = Number(fs.readFileSync(path.join(qqStateDirectory, ".qq-update-resumed"), "utf8"));
+    if (!Number.isSafeInteger(resumedAt) || resumedAt <= 0) return { held: true };
+  } catch (error) {
+    if (error.code !== "ENOENT") return { held: true };
+  }
+  if (process.env.STREAM_ROBOT_MANAGED !== "1") return { resumedAt };
+  try {
+    var controlPath = path.join(__dirname, "..", "data", "update-control");
+    var status = JSON.parse(fs.readFileSync(path.join(controlPath, "status.json"), "utf8"));
+    if (["stopping", "updating", "rolling-back"].includes(status?.state)) return { resumedAt, held: true };
+  } catch (error) {
+    if (error.code !== "ENOENT") return { resumedAt, held: true };
+  }
+  try {
+    var transactionFile = path.join(controlPath, "transaction.json");
+    var transaction = JSON.parse(fs.readFileSync(transactionFile, "utf8"));
+    if (["committed", "rolled-back"].includes(transaction?.phase)) {
+      return { resumedAt: Math.max(resumedAt, Date.parse(transaction.updatedAt) || 0) };
+    }
+    return { resumedAt, held: true };
+  } catch (error) {
+    return { resumedAt, held: error.code !== "ENOENT" };
+  }
+}
+var napcatClient = new NapCatClient({
+  baseUrl: napcatBaseUrl,
+  token: NAPCAT_TOKEN,
+  qqOutbox: {
+    statePath: path.join(qqStateDirectory, "qq-outbox.json"),
+    forcePause: process.env.QQ_SEND_PAUSED === "1",
+    updateState: qqUpdateState,
+    authorize: function ({ target, source, message, roomIdentity, groupId: adminGroup }) {
+      var config = safeLoadConfig();
+      if (target.startsWith("private:")) {
+        var candidates = config?.rooms.filter(room => String(room.groupId) === String(adminGroup)) || [];
+        return source === "admin-logs" && config?.adminCommandsEnabled !== false && candidates.length === 1 &&
+          candidates[0].settings?.adminLogsEnabled !== false && isRoomAdmin(candidates[0], target.slice("private:".length));
+      }
+      var groupId = target.slice("group:".length);
+      if (source === "web-test" && testGroups.has(groupId)) return true;
+      var rooms = config?.rooms.filter(function (room) { return String(room.groupId) === groupId; }) || [];
+      if (roomIdentity) {
+        rooms = rooms.filter(room =>
+          (!roomIdentity.uid || String(room.uid || "") === roomIdentity.uid) &&
+          (!roomIdentity.roomId || String(room.roomId || "") === roomIdentity.roomId));
+      }
+      var proactive = ["live", "offline", "dynamic", "follower", "guard", "live-report", "birthday"].includes(source);
+      if (proactive) rooms = rooms.filter(function (room) { return room.settings?.qqNotificationsEnabled === true; });
+      var feature = { live: "liveNotify", offline: "offlineNotify", guard: "guardMonitorEnabled", "live-report": "liveReportEnabled" }[source];
+      if (feature) rooms = rooms.filter(room => source === "live" ? roomSetting(room, feature, config) !== false
+        : roomSetting(room, feature, config) === true);
+      if (source === "follower") rooms = rooms.filter(room => roomSetting(room, "followerBoardEnabled", config) === true ||
+        roomSetting(room, "followerChampagneEnabled", config) === true);
+      var atAll = Array.isArray(message) && message.some(segment => segment?.type === "at" && segment.data?.qq === "all");
+      if (atAll) {
+        var setting = source === "offline" || source === "web-offline" ? "atAllOffline" : "atAllLive";
+        rooms = rooms.filter(room => room.settings?.[setting] === true);
+      }
+      return rooms.length > 0;
+    }
+  }
+});
 
 // loadConfig 存在同步抛错路径（如 data 目录创建失败）。
 // 定时器回调与锁外路径里的调用必须走本函数兜底，否则异常会以
@@ -324,9 +406,13 @@ function scheduleDanmuReconcile(delayMs) {
   }, delayMs != null ? delayMs : 2000);
 }
 
+var dynamicsMonitor = createDynamicsMonitor(napcatClient, loadConfig);
 var webApp = createWebApp(napcatClient, {
   port: WEB_PORT,
+  eventPort: ONEBOT_EVENT_PORT,
   dashboardPassword: dashboardPassword,
+  dynamicsMonitor: dynamicsMonitor,
+  testGroups: testGroups,
   adminCommands: adminCommands,
   guardMonitor: guardMonitor,
   liveReport: liveReportModule,
@@ -338,6 +424,9 @@ var webApp = createWebApp(napcatClient, {
     scheduleDanmuReconcile();
   }
 });
+if (String(process.env.ONEBOT_EVENT_TOKEN || "").trim().length < 16) {
+  console.warn("[OneBot] QQ 事件回调已停用，请配置 ONEBOT_EVENT_TOKEN 和 NapCat HTTP 客户端签名密钥");
+}
 webApp.biliAuth.start();
 
 var webServer = webApp.app.listen(webApp.port, WEB_HOST, function () {
@@ -362,6 +451,10 @@ var webServer = webApp.app.listen(webApp.port, WEB_HOST, function () {
     console.warn("NapCat 连接检查异常");
   });
 });
+var eventServer = ONEBOT_EVENT_PORT ? require("node:http").createServer(function (req, res) {
+  if (/^\/onebot\/event\/?(?:\?|$)/i.test(req.url)) return webApp.app(req, res);
+  res.writeHead(404).end();
+}).listen(ONEBOT_EVENT_PORT, WEB_HOST) : null;
 
 // ===== 轮询（绝对时间对齐，修正累积时间偏移） =====
 // 使用递归 setTimeout 对齐到固定时刻（如每 30 秒的整点边界），
@@ -446,7 +539,6 @@ function startPolling() {
 startPolling();
 
 // ===== 主播动态转发监测 =====
-var dynamicsMonitor = createDynamicsMonitor(napcatClient, loadConfig);
 var dynTimer = null;
 var isDynChecking = false;
 
@@ -594,7 +686,7 @@ async function runBirthdayGreetingCheck() {
     var groups = Object.create(null);
     (Array.isArray(config.rooms) ? config.rooms : []).forEach(function (room) {
       if (room && String(room.roomId || "") === BIRTHDAY_ROOM_ID && room.groupId) {
-        groups[String(room.groupId)] = true;
+        groups[String(room.groupId)] = room;
       }
     });
     var groupIds = Object.keys(groups);
@@ -612,13 +704,17 @@ async function runBirthdayGreetingCheck() {
           await napcatClient.sendGroupMsg(groupId, [
             { type: "at", data: { qq: BIRTHDAY_QQ } },
             { type: "text", data: { text: "祝顾俟不咕咕生日快乐！" } }
-          ]);
+          ], { source: "birthday", room: groups[groupId], eventId: "birthday:" + date.year,
+            occurredAt: Date.parse(date.year + "-04-23T09:00:00+08:00"),
+            expiresAt: Date.parse(date.year + "-04-24T00:00:00+08:00") });
           console.info("[生日祝福] 已发送祝福至群 " + groupId);
           wishes[groupId] = date.year;
           saveConfig(latest);
         });
       } catch (e) {
-        console.error("[生日祝福] 群消息发送失败");
+        if (!["QQ_EXPIRED", "QQ_PAUSED", "QQ_UNAUTHORIZED", "QQ_STOPPED"].includes(e?.code)) {
+          console.error("[生日祝福] 群消息发送失败");
+        }
       }
     }
   } catch (e) {
@@ -647,9 +743,14 @@ var managerWatchdog = null;
 async function shutdown(insideConfigLock, exitCode = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
+  napcatClient.qqOutbox.stop();
   console.info("Bot 正在退出");
   webServer.close();
   webServer.closeAllConnections();
+  if (eventServer) {
+    eventServer.close();
+    eventServer.closeAllConnections();
+  }
   webApp.biliAuth.stop();
   if (pollTimer) clearTimeout(pollTimer);
   if (dynTimer) clearTimeout(dynTimer);
