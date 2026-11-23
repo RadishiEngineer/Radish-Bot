@@ -16,8 +16,8 @@ import urllib.request
 import uuid
 
 TOP_FILES = {'.env.example', '.gitignore', '.dockerignore', '.htaccess', '.zcodeignore', 'install.sh', 'LICENSE', 'package.json', 'package-lock.json', 'README.md', 'SHARE_README.md'}
-DIRECTORIES = {'src', 'public', 'docs', 'test', 'scripts', 'ocr', 'asr', 'resources'}
-ASR_FILES = {'worker.py', 'capture.py', 'benchmark.py', 'preview.py', 'prepare.py', 'download-test-sample.py', 'requirements-windows.txt', 'README.md'}
+DIRECTORIES = {'src', 'public', 'docs', 'scripts', 'ocr', 'resources'}
+TEST_FILE = re.compile(r'(?:^test_.*\.py$|\.(?:test|spec)\.(?:js|cjs|mjs|py)$)', re.I)
 FORBIDDEN = {'data', 'node_modules', 'update-inbox', 'update-backups', 'update-control', '__pycache__', '.git', '.aws', '.codex', '.venv-ocr'}
 SHA = re.compile(r'^[0-9a-f]{64}$')
 SEMVER = re.compile(r'^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$')
@@ -57,10 +57,8 @@ def safe_path(root, relative):
         raise ValueError('Invalid package path: ' + relative)
     if rel.parts[0] not in DIRECTORIES and relative not in TOP_FILES:
         raise ValueError('Package attempts to overwrite protected files: ' + relative)
-    # ASR is an optional local experiment: only reviewed source can be updated.
-    # Audio, weights, transcripts, environments and nested files stay protected.
-    if rel.parts[0] == 'asr' and '/'.join(rel.parts[1:]) not in ASR_FILES:
-        raise ValueError('Package attempts to overwrite protected ASR files: ' + relative)
+    if TEST_FILE.search(rel.name) or any(part.casefold() in {'test', 'tests'} for part in rel.parts):
+        raise ValueError('Package contains local-only test files: ' + relative)
     for part in rel.parts:
         if part.casefold() in FORBIDDEN or part.casefold().startswith('.env') and relative != '.env.example':
             raise ValueError('Runtime/private package file: ' + relative)

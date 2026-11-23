@@ -98,7 +98,6 @@ AI 短期上下文默认原子保存到 `data/ai-context.json`，仍按群/成�
 
 ```bash
 python3 scripts/build-source-release.py ../updates/stream-robot-source-1.1.0.zip --directory ../updates/release-1.1.0/source
-python3 test/release-packaging.test.py
 ```
 
 输出 ZIP、`.zip.sha256` 和 `.manifest.json`；ZIP 内带 `SOURCE_MANIFEST.json`，列出全部发布文件的路径、大小和 SHA-256。构建器只纳入明确的程序类型、指定字体/图标、OCR 脚本与三个固定模型、示例环境和说明，拒绝源码中的软链接/junction。真实 `.env`、配置、`data/`、数据库、`node_modules`、Python 虚拟环境、更新 inbox/control/备份、日志、缓存、审计截图、`.git` 均不打包；嵌套在代码目录中的同类文件也会被排除。新增资源类型必须先审查并调整白名单。构建器同时扫描真实 `.env` 中非空且至少 12 字符的 TOKEN / KEY / COOKIE / SECRET / PASSWORD 值是否出现在发布源码中，忽略明显示例占位；检测到时只报告变量名和相对文件路径，不输出凭据。可以用 `--secret-env /另一目录/.env` 扩展扫描来源。

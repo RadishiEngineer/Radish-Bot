@@ -122,7 +122,7 @@ python docker/update-image.py --image ghcr.io/OWNER/REPO/stream-robot@sha256:实
 docker compose -f compose.yaml -f compose.registry.yaml up -d
 ```
 
-该覆盖文件移除本地 `build`。之后更新 Bot 仅调整 `STREAM_ROBOT_IMAGE`，保留 NapCat 的固定 digest；只有升级 NapCat/QQ 时才重建 `napcat`。准备好的 [CI 构建示例](docker/publish-image.yml.example) 未启用且 `push: false`，不会自动发布；需要审核上传的源码、配置镜像仓库授权、明确启用发布后才有远程镜像可拉取。Docker 官方说明见 [GitHub Actions 构建与镜像发布](https://docs.docker.com/build/ci/github-actions/manage-tags-labels/) 和 [Compose 覆盖文件](https://docs.docker.com/reference/compose-file/merge/)。
+该覆盖文件移除本地 `build`。之后更新 Bot 仅调整 `STREAM_ROBOT_IMAGE`，保留 NapCat 的固定 digest；只有升级 NapCat/QQ 时才重建 `napcat`。本仓库的 GitHub Actions 只构建下载包，不发布远程镜像；使用镜像仓库前需单独配置构建与发布流程。Docker 官方说明见 [GitHub Actions 构建与镜像发布](https://docs.docker.com/build/ci/github-actions/manage-tags-labels/) 和 [Compose 覆盖文件](https://docs.docker.com/reference/compose-file/merge/)。
 
 可在 `.env` 设置 `NAPCAT_IMAGE` 和 `NODE_IMAGE` 为固定版本标签或 digest，固定构建来源。基础镜像必须提供 Python 3.10～3.13，Node 必须满足 >=22 且 <25；构建会检查运行时、npm 原生依赖和 OCR 环境。Docker 部署禁止在运行容器中应用增量源码包。已存在的 NapCat 面板口令会保留；损坏的配置或占用内部 3000 端口的额外适配器会明确报错，不会静默覆盖。
 
@@ -146,10 +146,10 @@ docker compose -f compose.yaml -f compose.registry.yaml up -d
 ## 验证与排错
 
 
-在有 Docker 的机器上构建后，可运行镜像内离线检查（不挂载生产数据）：
+在有 Docker 的机器上构建后，可检查镜像内的 OCR 环境（不挂载生产数据）。开发回归测试已移至本地归档，不再放入镜像：
 
 ```bash
-docker run --rm --entrypoint bash stream-robot:local -lc 'cd /opt/stream-robot && npm test && python3 -m unittest discover -s docker && npm run ocr:check'
+docker run --rm --entrypoint bash stream-robot:local -lc 'cd /opt/stream-robot && npm run ocr:check'
 ```
 
 检查容器状态和日志：

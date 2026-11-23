@@ -55,7 +55,7 @@ def main():
         template_root = args.source
     if not builder.VERSION_RE.fullmatch(args.version):
         parser.error("version must be X.Y.Z")
-    source = builder.collect_files(args.source, include_ci=True, include_deploy=True)
+    source = builder.collect_files(args.source, include_deploy=True)
     source_readme = args.source / "README.source.md"
     if template_root.resolve() == args.source.resolve() and source_readme.is_file():
         if builder.is_link(source_readme):

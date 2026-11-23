@@ -3,8 +3,6 @@
 !.env.example
 !.gitignore
 !.dockerignore
-!.htaccess
-!.zcodeignore
 !LICENSE
 !package.json
 !package-lock.json
@@ -16,8 +14,6 @@
 !public/**
 !docs/
 !docs/**/*.md
-!test/
-!test/**
 !scripts/
 !scripts/**
 !ocr/
@@ -61,3 +57,14 @@
 **/*.tmp
 **/*.pem
 **/*.key
+**/test/**
+**/tests/**
+**/test_*.py
+**/*.test.*
+**/*.spec.*
+**/local-archives/**
+**/.local-validation/**
+**/asr/**
+**/setup-local-asr.ps1
+**/local-asr-windows.md
+**/live-audio-stt.md
