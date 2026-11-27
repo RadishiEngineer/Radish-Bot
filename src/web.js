@@ -1757,7 +1757,10 @@ function createWebApp(napcatClient, opts) {
       }
       if (prepared.outcome === "unknown") throw new QQSendError("QQ_UNKNOWN", "此前投递结果未知，请核对 QQ 消息");
       var session = prepared.session;
-      var metadata = { source: "web-" + type, room, occurredAt: requestedAt, expiresAt: requestedAt + 30_000 };
+      var metadata = {
+        source: "web-" + type, room, occurredAt: requestedAt, expiresAt: requestedAt + 30_000,
+        retryFailed: type === "live"
+      };
       if (Number.isFinite(session) && session > 0) {
         metadata.eventId = [type, String(uid), session];
       } else {

@@ -262,7 +262,7 @@ function createQQOutbox({ statePath, authorize = () => true, forcePause = false,
   function enqueue(target, message, metadata, dispatch, waitForConnection = false) {
     const now = Date.now();
     const { source = "unspecified", eventId, groupId, room, allowed, occurredAt = now, expiresAt = now + 25_000,
-      dedupeMs = HISTORY_TTL } = metadata || {};
+      dedupeMs = HISTORY_TTL, retryFailed = false } = metadata || {};
     const key = eventId == null ? null : deliveryKey(target, eventId);
     const roomIdentity = room && { uid: String(room.uid || ""), roomId: String(room.roomId || "") };
     const job = { target, message, source, groupId, roomIdentity, allowed, occurredAt, expiresAt, dedupeMs, key,
@@ -273,8 +273,8 @@ function createQQOutbox({ statePath, authorize = () => true, forcePause = false,
       if (pending.has(key)) return pending.get(key).then(() => ({ duplicate: true }));
       if (record && record.until > now) {
         if (record.status === "sent") return Promise.resolve({ duplicate: true });
-        if (record.status === "failed") throw new QQSendError(record.code, "该 QQ 消息已有发送失败记录");
-        throw new QQSendError("QQ_UNKNOWN", "此前投递结果未知，请核对 QQ 消息");
+        if (record.status !== "failed") throw new QQSendError("QQ_UNKNOWN", "此前投递结果未知，请核对 QQ 消息");
+        if (!retryFailed) throw new QQSendError(record.code, "该 QQ 消息已有发送失败记录");
       }
       if (queue.length >= QUEUE_LIMIT) throw new QQSendError("QQ_CAPACITY", "QQ 发送队列已满");
     } catch (error) {
