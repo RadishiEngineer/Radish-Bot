@@ -4,7 +4,7 @@ ARG NAPCAT_IMAGE=mlikiowa/napcat-docker:latest
 
 FROM ${NODE_IMAGE} AS node_runtime
 FROM ${NAPCAT_IMAGE}
-ARG APP_VERSION=1.2.1
+ARG APP_VERSION=1.2.2
 ARG VCS_REF=local
 LABEL org.opencontainers.image.title="Stream-Robot" \
       org.opencontainers.image.version=${APP_VERSION} \

@@ -4,7 +4,7 @@
 
 ```bash
 cd stream-robot
-python3 scripts/build-source-release.py ../updates/stream-robot-source-1.2.1.zip
+python3 scripts/build-source-release.py ../updates/stream-robot-source-1.2.2.zip
 ```
 
 Windows 使用 `python`。输出 ZIP、SHA-256 校验文件和逐文件 manifest。测试脚本与 Windows ASR 原型仅保存在本地归档，不进入仓库当前版本、源码包或 Docker 包；发布前应核对清单与压缩包内容。

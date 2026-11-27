@@ -1,6 +1,6 @@
 # Stream-Robot · Docker 独立服务部署副本
 
-此副本使用 **NapCat/QQ 与 Bot/OCR 两个独立服务**，Bot 停止、异常退出或更新镜像时 QQ 保持运行。当前版本 `1.2.1`。Bot 后台使用独立生成的登录口令。
+此副本使用 **NapCat/QQ 与 Bot/OCR 两个独立服务**，Bot 停止、异常退出或更新镜像时 QQ 保持运行。当前版本 `1.2.2`。Bot 后台使用独立生成的登录口令。
 
 ## 快速启动
 
@@ -8,7 +8,7 @@
 
 从旧单容器部署迁移时，先使用旧 Compose 执行 `docker compose down` 并备份 `data/`，再替换源码、运行下面命令。这次迁移会重启 QQ；数据目录沿用原路径，避免新旧 QQ 进程同时操作会话。
 
-从 Release 下载并解压 `stream-robot-docker-1.2.1.zip`。在包含 `compose.yaml`、`package.json`、`src/` 和 `ocr/` 的解压目录执行以下命令。
+从 Release 下载并解压 `stream-robot-docker-1.2.2.zip`。在包含 `compose.yaml`、`package.json`、`src/` 和 `ocr/` 的解压目录执行以下命令。
 
 ```bash
 docker compose up -d --build

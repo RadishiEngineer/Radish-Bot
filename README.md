@@ -139,7 +139,7 @@ NapCat 有两个不同的端口，不要混淆：
 
 #### 步骤 1：安装 Node.js
 
-本版本为 **1.2.1**，支持 **Node.js 22.x～24.x**（`engines.node: >=22 <25`），建议使用 24.x。更新管理器和可选本地 OCR 使用 **Python 3.10～3.13**。 [Node.js 官网](https://nodejs.org/)
+本版本为 **1.2.2**，支持 **Node.js 22.x～24.x**（`engines.node: >=22 <25`），建议使用 24.x。更新管理器和可选本地 OCR 使用 **Python 3.10～3.13**。 [Node.js 官网](https://nodejs.org/)
 
 在终端中验证：
 
@@ -397,7 +397,7 @@ NapCat 有两种 HTTP 相关的网络适配器，务必区分：
 - 投递状态保存在数据目录的 `qq-outbox.json`。账号或会话明确拒绝会停止对应发送，结果未知会保留七天供核对。核对账号与群权限后，在暂停时清除拒绝限制，再手动恢复。待核对记录不因解除停发而重发。
 - 上述预算用于控制群内通知量。需要按 QQ 官方授权发送的部署，请评估官方机器人能力并核对允许的使用方式。 [QQ 官方机器人接入指南](https://bot.q.qq.com/wiki/)
 
-从仓库根目录运行 `python scripts/build-release-pair.py --version 1.2.1 --output releases/v1.2.1` 可生成匹配的源码和 Docker Compose 发布包及 SHA-256 校验文件。
+从仓库根目录运行 `python scripts/build-release-pair.py --version 1.2.2 --output releases/v1.2.2` 可生成匹配的源码和 Docker Compose 发布包及 SHA-256 校验文件。
 
 > NapCat 官方文档：https://napneko.github.io/guide/napcat
 

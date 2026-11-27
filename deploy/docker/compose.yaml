@@ -10,7 +10,7 @@ x-build: &build
   args:
     NAPCAT_IMAGE: ${NAPCAT_IMAGE:-mlikiowa/napcat-docker:latest}
     NODE_IMAGE: ${NODE_IMAGE:-node:22-bookworm-slim}
-    APP_VERSION: "1.2.1"
+    APP_VERSION: "1.2.2"
 
 services:
   napcat:

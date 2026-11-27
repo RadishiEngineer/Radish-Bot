@@ -26,10 +26,19 @@ const GUARD_SHORT = { 1: "总", 2: "提", 3: "舰" };
 
 // 同一次上舰往往同时触发多条消息（USER_TOAST_MSG / GUARD_BUY），做短窗口去重
 const DEDUP_WINDOW = 15 * 1000;
+const USERNAME_WAIT_MS = 1000;
+// 给 NapCat 的 10 秒请求超时和本次昵称等待留出投递时间。
+const USERNAME_WAIT_MIN_REMAINING_MS = 12_000;
+const GUARD_EVENT_TTL = 45_000;
+
+function positiveInteger(value) {
+  if (typeof value !== "number" && !(typeof value === "string" && /^\d+$/.test(value))) return 0;
+  var number = Number(value);
+  return Number.isSafeInteger(number) && number > 0 ? number : 0;
+}
 
 /**
  * 从弹幕消息中提取上舰事件，兼容 USER_TOAST_MSG（v1/v2）与 GUARD_BUY（旧版）。
- * 与原工具 extractGuardEvent 逻辑一致。
  */
 function extractGuardEvent(v) {
   var cmd = v && v.cmd;
@@ -38,33 +47,71 @@ function extractGuardEvent(v) {
   if (cmd === "USER_TOAST_MSG_V2" && d.data && typeof d.data === "object") d = d.data;
   var guardLevel = (d.guard_level != null) ? d.guard_level : (d.guard_info && d.guard_info.guard_level);
   if (guardLevel !== 1 && guardLevel !== 2 && guardLevel !== 3) return null;
+  var sender = d.sender_uinfo;
+  var username = [d.username, sender?.name, sender?.base?.name, sender?.base?.uname, d.uname]
+    .find(function (value) { return typeof value === "string" && value.trim(); }) || "";
   return {
-    uid: (d.uid != null) ? d.uid : (d.sender_uinfo && d.sender_uinfo.uid) || 0,
-    username: d.username || (d.sender_uinfo && d.sender_uinfo.name) || "未知用户",
+    uid: positiveInteger(d.uid) || positiveInteger(sender?.uid),
+    username: username,
     guardLevel: guardLevel,
     // num 提取链与 live-report.js 的 handleGuardBuy 保持一致：
     // V2 事件可能没有顶层 num，月数在 guard_info.num 或 pay_info.num
     num: (d.num != null) ? d.num :
       (d.guard_info && d.guard_info.num != null) ? d.guard_info.num :
       (d.pay_info && d.pay_info.num != null) ? d.pay_info.num : 1,
-    startTime: (d.start_time != null) ? d.start_time : (d.guard_info && d.guard_info.start_time) || 0
+    startTime: positiveInteger(d.start_time) || positiveInteger(d.guard_info?.start_time)
   };
 }
 
 /** 渲染上舰提示文案（与原工具 render 一致）。 */
 function renderGuardTemplate(tpl, ev, info) {
   return String(tpl || DEFAULT_GUARD_MONITOR_TEMPLATE)
-    .split("{username}").join(ev.username)
+    .split("{username}").join(ev.username || "未知用户")
     .split("{anchor}").join(info.uname)
     .split("{room}").join(String(info.roomId))
     .split("{guard_short}").join(GUARD_SHORT[ev.guardLevel] || "?")
     .split("{guard}").join(GUARD_NAME[ev.guardLevel] || "未知");
 }
 
-/** 短窗口去重器（与原工具 Deduper 一致）。 */
+/** 同一上舰事件的昵称与各群的发送状态。 */
 class Deduper {
   constructor() {
     this.seen = new Map();
+    this.usernames = new Map();
+  }
+  rememberUsername(key, candidate) {
+    if (!key) return { username: candidate };
+    var now = Date.now();
+    for (var [eventKey, event] of this.usernames) {
+      if (now >= event.expiresAt) this.usernames.delete(eventKey);
+    }
+    var entry = this.usernames.get(key);
+    if (!entry) {
+      entry = { username: "", waitUntil: now + USERNAME_WAIT_MS, expiresAt: now + GUARD_EVENT_TTL };
+      this.usernames.set(key, entry);
+    }
+    if (candidate && !entry.username) {
+      entry.username = candidate;
+      entry.finishWaiting?.();
+    }
+    return entry;
+  }
+  waitForUsername(entry, expiresAt) {
+    // 补齐昵称的包也经过同一个等待点，由先到的包先尝试入队。
+    if (entry.waiting) return entry.waiting;
+    var now = Date.now();
+    if (entry.username || !entry.waitUntil || now >= entry.waitUntil ||
+        expiresAt - now <= USERNAME_WAIT_MIN_REMAINING_MS) return null;
+    entry.waiting = new Promise(function (resolve) {
+      var timer = setTimeout(finish, entry.waitUntil - now);
+      function finish() {
+        clearTimeout(timer);
+        entry.finishWaiting = null;
+        resolve();
+      }
+      entry.finishWaiting = finish;
+    });
+    return entry.waiting;
   }
   claim(key) {
     if (!key) return true;
@@ -134,19 +181,30 @@ function createGuardMonitor(napcatClient, getConfig, hub) {
     var config = configLoader();
     var targets = findTargets(session, config);
     if (!targets.length) return;
-    for (var i = 0; i < targets.length; i++) {
-      var room = targets[i];
-      var tpl = roomSetting(room, "guardMonitorTemplate", config) || (config.guardMonitorTemplate || DEFAULT_GUARD_MONITOR_TEMPLATE);
-      var text = renderGuardTemplate(tpl, ev, { uname: session.meta.uname, roomId: session.actualRoomId });
-      var message = [{ type: "text", data: { text: text } }];
+    var entry = deduper.rememberUsername(ev.uid > 0 ? key : null, ev.username);
+    var eventAt = ev.startTime * 1000 || receivedAt;
+    var expiresAt = Math.min(receivedAt, eventAt) + GUARD_EVENT_TTL;
+    // 各群独立入队，由 QQ 发件箱挑选当前有额度的群。
+    await Promise.all(targets.map(async function (room) {
+      var tpl = String(roomSetting(room, "guardMonitorTemplate", config) ||
+        config.guardMonitorTemplate || DEFAULT_GUARD_MONITOR_TEMPLATE);
+      var waiting = tpl.includes("{username}") && deduper.waitForUsername(entry, expiresAt);
+      if (waiting) await waiting;
       var deliveryKey = key && key + ":" + room.groupId;
-      if (!deduper.claim(deliveryKey)) continue;
+      if (!deduper.claim(deliveryKey)) return;
       var sent = false;
       try {
-        var eventAt = Number(ev.startTime) * 1000 || receivedAt;
+        var message = [{ type: "text", data: {
+          // NapCat 取出队列任务并组装请求时读取，让排队期间到达的昵称仍可补齐。
+          get text() {
+            return renderGuardTemplate(tpl, { ...ev, username: entry.username }, {
+              uname: session.meta.uname, roomId: session.actualRoomId
+            });
+          }
+        } }];
         var delivery = await napcatClient.sendGroupMsg(room.groupId, message, {
           source: "guard", room, eventId: key && ["guard", session.actualRoomId, key],
-          occurredAt: eventAt, expiresAt: Math.min(receivedAt, eventAt) + 45_000, dedupeMs: 300_000
+          occurredAt: eventAt, expiresAt, dedupeMs: 300_000
         });
         sent = true;
         if (!delivery?.duplicate) console.info("[上舰监控] 已通知 群" + room.groupId);
@@ -159,7 +217,7 @@ function createGuardMonitor(napcatClient, getConfig, hub) {
         // 同一事件再次到达时只补发失败的群。
         deduper.finish(deliveryKey, sent);
       }
-    }
+    }));
   }
 
   // 汇总当前状态（供 WebUI 展示）
