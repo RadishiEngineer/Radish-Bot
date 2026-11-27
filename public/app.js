@@ -171,6 +171,7 @@ function switchView(viewName, activeNavName) {
     else navItems[j].removeAttribute("aria-current");
   }
   window.scrollTo({ top: 0, behavior: "smooth" });
+  document.dispatchEvent(new CustomEvent("stream-robot:view", { detail: viewName }));
 }
 
 function openAddRoomModal() {
@@ -822,7 +823,7 @@ function insertOfflineVar(varName) {
 }
 
 // ===== NapCat 连接状态 =====
-async function checkNapcatStatus() {
+async function checkNapcatStatus(notifyError) {
   var badge = document.getElementById("napcat-status");
   try {
     var result = await api("/api/napcat/status");
@@ -832,9 +833,9 @@ async function checkNapcatStatus() {
     } else {
       badge.className = "status-badge status-error";
       badge.querySelector(".status-text").textContent = "NapCat 未连接";
-      if (result.diagnostic) {
+      if (notifyError && result.diagnostic) {
         showToast(result.diagnostic, "error");
-      } else if (result.error) {
+      } else if (notifyError && result.error) {
         showToast("NapCat: " + result.error, "error");
       }
     }
@@ -2078,15 +2079,52 @@ function buildSettingsPanel(room, idx) {
   templateSection.appendChild(templateFields);
 
   // 由上至下依次组织通知、AI、状态查询；动态与视频保留并排的快捷配置。
-  var adminSection = createSection("管理员模式", "授权本群指定账号查询整个 Bot 的日志、查看本群监听状态和重启 Bot。");
-  var adminToggle = createToggle("adminModeEnabled", "管理员在本群 @ 机器人并发送 /help 查看指令。", false);
-  var adminQQs = createField("adminQQs", "用逗号或换行分隔，最多 20 个 QQ 号");
-  function updateAdminRequired() { adminQQs.ctl.required = adminToggle.ctl.checked; }
-  adminToggle.ctl.addEventListener("change", updateAdminRequired);
-  updateAdminRequired();
+  var adminSection = createSection("管理员模式", room.groupId
+    ? "QQ 群 " + room.groupId + " 的指令权限"
+    : "设置 QQ 群号后可启用管理员模式。");
+  adminSection.classList.add("room-admin-section");
+  var adminStatus = document.createElement("span");
+  adminStatus.className = "room-admin-status";
+  adminStatus.setAttribute("aria-live", "polite");
+  adminSection.querySelector(".section-heading").appendChild(adminStatus);
+  var adminToggle = createToggle("adminModeEnabled", "允许名单中的账号在本群使用管理员指令", false);
+  var adminLogs = createToggle("adminLogsEnabled", "日志私发给发令账号，包含其他监听对象的 Bot 日志", false);
+  var adminQQs = createField("adminQQs", "每行填写一个 QQ 号");
+  var adminHint = document.createElement("p");
+  adminHint.className = "field-hint";
+  adminHint.id = "room-admin-qq-hint";
+  adminQQs.ctl.setAttribute("aria-describedby", adminHint.id);
+  adminQQs.element.appendChild(adminHint);
+  var adminDetails = document.createElement("div");
+  adminDetails.className = "room-admin-details";
+  var adminPermissions = document.createElement("div");
+  adminPermissions.className = "room-admin-permissions";
+  var adminCommandsHint = document.createElement("p");
+  adminCommandsHint.className = "field-hint room-admin-commands";
+  function updateAdminControls() {
+    var enabled = adminToggle.ctl.checked;
+    var accounts = new Set(adminQQs.ctl.value.trim().split(/[，,;；\s]+/).filter(Boolean));
+    var unavailable = !currentConfig.adminEventAuthConfigured || currentConfig.adminCommandsEnabled === false;
+    adminQQs.ctl.required = enabled;
+    adminDetails.hidden = !enabled;
+    adminStatus.textContent = !enabled ? "已关闭" : unavailable ? "指令不可用" : "已启用";
+    adminStatus.dataset.state = !enabled ? "off" : unavailable ? "blocked" : "on";
+    adminHint.textContent = "支持逗号或换行分隔 · 已填写 " + accounts.size + " / 20";
+    adminCommandsHint.textContent = !currentConfig.adminEventAuthConfigured
+      ? "OneBot 事件回调尚未配置，QQ 指令暂不可用。"
+      : currentConfig.adminCommandsEnabled === false
+        ? "全局设置已关闭 QQ 管理员指令。"
+        : "在群里 @ 机器人发送 /help 查看指令。" + (currentConfig.adminRebootEnabled === false ? " 全局设置已关闭 /reboot。" : "");
+  }
+  adminToggle.ctl.addEventListener("change", updateAdminControls);
+  adminQQs.ctl.addEventListener("input", updateAdminControls);
+  updateAdminControls();
   adminSection.appendChild(adminToggle.element);
-  adminSection.appendChild(createToggle("adminLogsEnabled", "日志私发给发令账号，包含其他监听对象的 Bot 日志。", false).element);
-  adminSection.appendChild(adminQQs.element);
+  adminDetails.appendChild(adminQQs.element);
+  adminPermissions.appendChild(adminLogs.element);
+  adminPermissions.appendChild(adminCommandsHint);
+  adminDetails.appendChild(adminPermissions);
+  adminSection.appendChild(adminDetails);
   panel.appendChild(templateSection);
   panel.appendChild(adminSection);
   panel.appendChild(aiSection);

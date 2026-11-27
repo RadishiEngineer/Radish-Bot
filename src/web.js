@@ -17,6 +17,7 @@ const { registerUpdateRoutes, equalSecret } = require("./update-control");
 const { createHash, createHmac, timingSafeEqual } = require("node:crypto");
 const { BlockList, isIP } = require("node:net");
 const { QQSendError } = require("./qq-outbox");
+const { NapCatClient } = require("./napcat");
 const { DEFAULT_MODERATION_WARNING, validateModerationSettings, safeImageUrl, safeImageFile } = require("./moderation");
 const { createDynamicsMonitor } = require("./dynamics");
 const { getRoomInfo, getRoomInfoByUid, getMasterInfo, getFollowerCount, isValidId, isBiliUrl, retryOnRateLimit } = require("./bilibili");
@@ -489,6 +490,7 @@ function createWebApp(napcatClient, opts) {
   var testGroups = opts.testGroups || qqTestGroups();
   var authenticatedEvent = Symbol("authenticatedOneBotEvent");
   var authenticatedAdmin = Symbol("authenticatedWebAdmin");
+  var lastOneBotEvent = null;
   function isEventPath(req) { return /^\/onebot\/event\/?$/i.test(req.path); }
   function requireAdmin(req, res, next) {
     if (req[authenticatedAdmin]) return next();
@@ -498,7 +500,7 @@ function createWebApp(napcatClient, opts) {
     return {
       adminCommandsEnabled: config.adminCommandsEnabled !== false,
       adminRebootEnabled: config.adminRebootEnabled !== false,
-      adminEventAuthConfigured: canAuthenticateEvents,
+      adminEventAuthConfigured: canAuthenticateEvents && !opts.eventBindFailed?.(),
       adminConfigRevision: adminConfigRevision(config)
     };
   }
@@ -590,6 +592,61 @@ function createWebApp(napcatClient, opts) {
     }
   });
   registerBiliAuthRoutes(apiRouter, biliAuth);
+
+  if (opts.oneBotSettings && opts.napcatManagement) {
+    var napcatManagement = opts.napcatManagement;
+    apiRouter.use("/onebot", function (req, res, next) {
+      res.setHeader("Cache-Control", "no-store");
+      if (!req[authenticatedAdmin]) {
+        return res.status(403).json({ ok: false, error: "OneBot 管理需要登录 Bot 后台，请配置 STREAM_ROBOT_WEBUI_PASSWORD。" });
+      }
+      next();
+    });
+    function oneBotRoute(handler) {
+      return async function (req, res) {
+        try {
+          var result = await handler(req, res);
+          res.json({ ok: true, ...result });
+        } catch (error) {
+          var status = Number.isInteger(error.status) ? error.status : 500;
+          res.status(status).json({
+            ok: false,
+            code: status === 428 ? "NAPCAT_TOTP_REQUIRED" : undefined,
+            error: status === 500 ? "OneBot 操作失败，请检查部署配置或数据目录权限。" : error.message
+          });
+        }
+      };
+    }
+    apiRouter.get("/onebot/settings", oneBotRoute(() => ({
+      settings: opts.oneBotSettings.publicSettings(), napcat: napcatManagement.info(), lastEventAt: lastOneBotEvent,
+      eventBindFailed: Boolean(opts.eventBindFailed?.()),
+      canRestart: Boolean(opts.botRestart)
+    })));
+    apiRouter.put("/onebot/settings", oneBotRoute(req => ({ settings: opts.oneBotSettings.save(req.body) })));
+    apiRouter.post("/onebot/test", oneBotRoute(async req => {
+      const probe = new NapCatClient(opts.oneBotSettings.probe(req.body));
+      const result = await probe.ping();
+      if (!result.ok || !result.data || !/^\d+$/.test(String(result.data.user_id || ""))) {
+        throw Object.assign(new Error("OneBot 连接失败。请检查 HTTP 地址、令牌和 QQ 登录状态。"), { status: 502 });
+      }
+      return { account: String(result.data.user_id), nickname: String(result.data.nickname || "").slice(0, 80) };
+    }));
+    apiRouter.post("/onebot/restart", oneBotRoute((req, res) => {
+      if (!opts.oneBotSettings.publicSettings().restartRequired || !opts.botRestart) {
+        throw Object.assign(new Error("没有等待重启生效的 OneBot 配置。"), { status: 409 });
+      }
+      const restart = opts.botRestart.prepare();
+      if (!restart) throw Object.assign(new Error("距离上一次 Bot 重启过近，请稍后再试。"), { status: 429 });
+      res.once("finish", () => restart().catch(() => console.warn("[OneBot] Bot 重启失败")));
+      return { restarting: true };
+    }));
+    apiRouter.post("/onebot/napcat/start", oneBotRoute(() => napcatManagement.start()));
+    apiRouter.get("/onebot/napcat/login", oneBotRoute(() => napcatManagement.loginStatus()));
+    apiRouter.post("/onebot/napcat/refresh-qr", oneBotRoute(() => napcatManagement.refreshQr()));
+    apiRouter.post("/onebot/napcat/unlock", oneBotRoute(async req => { await napcatManagement.unlock(req.body?.code); }));
+    apiRouter.get("/onebot/napcat/adapters", oneBotRoute(() => napcatManagement.adapters()));
+    apiRouter.put("/onebot/napcat/adapters", oneBotRoute(req => napcatManagement.saveAdapters(req.body)));
+  }
 
   // 静态文件
   app.use(express.static(path.join(__dirname, "..", "public"), {
@@ -709,6 +766,7 @@ function createWebApp(napcatClient, opts) {
     if (!eventBody) {
       return res.status(400).json({ status: "bad_request" });
     }
+    lastOneBotEvent = Date.now();
     // handle 返回 Promise：不兜底的话链内未捕获异常会成为 unhandledRejection
     // （Node ≥15 默认终止进程）
     Promise.resolve().then(function () {

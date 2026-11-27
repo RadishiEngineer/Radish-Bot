@@ -15,6 +15,21 @@ from bootstrap import BootstrapError, prepare, prepare_bot_webui_password, read_
 BOT_ROOT = Path(__file__).resolve().parent.parent
 
 
+def wait_for_napcat_start(stop_requested):
+    directory = Path(os.environ.get("NAPCAT_CONTROL_DIR") or "/app/napcat-control")
+    directory.mkdir(parents=True, exist_ok=True)
+    enabled = directory / "enabled"
+    waiting = directory / "waiting"
+    print("[container] waiting for NapCat start from Bot WebUI", flush=True)
+    try:
+        while not stop_requested() and not enabled.is_file():
+            waiting.touch()
+            time.sleep(0.7)
+        return not stop_requested()
+    finally:
+        waiting.unlink(missing_ok=True)
+
+
 def stop_children(children, grace_seconds=12):
     """QQ, Xvfb and the OCR worker inherit their parent's process group."""
     for name, child in children:
@@ -119,6 +134,8 @@ def main():
             "WEB_PORT": "3001",
             "NAPCAT_HTTP_URL": "http://napcat:3000" if role == "bot" else "http://127.0.0.1:3000",
             "NAPCAT_TOKEN": secrets["NAPCAT_TOKEN"],
+            "NAPCAT_WEBUI_URL": "http://napcat:6099" if role == "bot" else "http://127.0.0.1:6099",
+            "NAPCAT_WEBUI_CONFIG": "/app/napcat/config/webui.json",
             "ONEBOT_EVENT_TOKEN": secrets["ONEBOT_EVENT_TOKEN"],
             "STREAM_ROBOT_DATA_DIR": str(BOT_ROOT / "data"),
             "STREAM_ROBOT_UPDATE_MODE": "image",
@@ -131,6 +148,8 @@ def main():
         ]
         if role == "napcat":
             commands = commands[:1]
+            if os.environ.get("NAPCAT_START_MODE") == "manual" and not wait_for_napcat_start(lambda: stopping):
+                return 0
         elif role == "bot":
             commands = commands[1:]
         return supervise(commands, lambda: stopping)

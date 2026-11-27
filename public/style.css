@@ -30,6 +30,42 @@
   --sidebar-width: 244px;
 }
 
+.room-admin-section { grid-column: 1 / -1; }
+.room-admin-section > .section-heading { background: var(--surface-soft); }
+.room-admin-status {
+  border-radius: 999px;
+  padding: 5px 11px;
+  background: var(--bg);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.room-admin-status[data-state="on"] { background: var(--green-soft); color: var(--green); }
+.room-admin-status[data-state="blocked"] { background: var(--orange-soft); color: var(--orange); }
+.room-admin-details { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 20px; padding: 20px clamp(18px, 3vw, 28px); }
+.room-admin-details .room-template-input { min-height: 112px; }
+.room-admin-details .setting-row { border: 1px solid var(--border); border-radius: var(--radius-small); }
+.room-admin-commands { color: var(--text-secondary); }
+.onebot-form, .onebot-login-panel { padding: 20px clamp(18px, 3vw, 28px) 24px; }
+.onebot-login-panel { display: flex; gap: 22px; align-items: flex-start; flex-wrap: wrap; }
+.onebot-login-panel > div:first-child { flex: 1 1 260px; }
+.onebot-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+.onebot-actions .form-control { max-width: 125px; }
+.onebot-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 20px; }
+.onebot-fields .form-group { min-width: 0; }
+.onebot-fields .form-control { margin-top: 6px; }
+.onebot-check { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.onebot-qr-panel { display: grid; justify-items: center; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-small); background: #fff; }
+.onebot-qr-panel img { display: block; max-width: 100%; height: auto; image-rendering: pixelated; }
+.onebot-feedback { color: var(--text-secondary); margin-top: 8px; overflow-wrap: anywhere; }
+.onebot-feedback[data-error] { color: var(--red); }
+.onebot-adapter { min-width: 0; padding: 16px; border: 1px solid var(--border); border-radius: var(--radius-small); margin-top: 12px; }
+.onebot-adapter h3 { margin-bottom: 12px; font-size: 15px; }
+@media (max-width: 620px) {
+  .onebot-fields { grid-template-columns: minmax(0, 1fr); }
+}
+
 html {
   scroll-behavior: smooth;
 }

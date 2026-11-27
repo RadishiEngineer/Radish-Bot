@@ -97,16 +97,27 @@ var { CONFIG_PATH, qqTestGroups } = require("./config");
 var { createBotLog } = require("./bot-log");
 var { createBotRestart, RESTART_EXIT_CODE } = require("./bot-restart");
 var { createAdminCommands, isRoomAdmin, MAX_EVENT_AGE_SEC } = require("./admin-commands");
+var { createOneBotSettings } = require("./onebot-settings");
+var { createNapCatManagement } = require("./napcat-management");
 
 var WEB_PORT = safeParseInt(process.env.WEB_PORT || "3001", 3001, 1, 65535);
-var ONEBOT_EVENT_PORT = Number(process.env.ONEBOT_EVENT_PORT || 0);
 var WEB_HOST = process.env.WEB_HOST || "127.0.0.1";
-var NAPCAT_HTTP_URL = process.env.NAPCAT_HTTP_URL || "http://127.0.0.1:3000";
-var NAPCAT_TOKEN = String(process.env.NAPCAT_TOKEN || "").trim();
 var ENV_CHECK_INTERVAL = safeParseInt(process.env.CHECK_INTERVAL || "30000", 30000, 10000, 3600000);
 var dockerSupervised = process.env.STREAM_ROBOT_UPDATE_MODE === "image" &&
   ["bot", "combined"].includes(process.env.STREAM_ROBOT_SERVICE);
 var dashboardPassword = String(process.env.STREAM_ROBOT_WEBUI_PASSWORD || "");
+var oneBotSettings;
+try {
+  oneBotSettings = createOneBotSettings({
+    filename: path.join(path.dirname(CONFIG_PATH), "onebot-settings.json"),
+    webPort: WEB_PORT, environment: process.env, managed: dockerSupervised
+  });
+} catch (error) {
+  console.error(error.message);
+  process.exit(1);
+}
+var { httpUrl: NAPCAT_HTTP_URL, token: NAPCAT_TOKEN, eventToken: ONEBOT_EVENT_TOKEN,
+  eventPort: ONEBOT_EVENT_PORT } = oneBotSettings.active;
 if (!Number.isSafeInteger(ONEBOT_EVENT_PORT) || ONEBOT_EVENT_PORT < 0 || ONEBOT_EVENT_PORT > 65535 ||
     ONEBOT_EVENT_PORT === WEB_PORT) {
   console.error("ONEBOT_EVENT_PORT 必须使用与 WEB_PORT 不同的有效端口，或留空。");
@@ -136,12 +147,12 @@ if (!dockerSupervised && dashboardPassword && dashboardPassword.length < 24) {
   console.error("STREAM_ROBOT_WEBUI_PASSWORD 必须至少 24 个字符。");
   process.exit(1);
 }
-if (dockerSupervised && String(process.env.ONEBOT_EVENT_TOKEN || "").trim().length < 16) {
+if (dockerSupervised && ONEBOT_EVENT_TOKEN.length < 16) {
   console.error("Docker Bot 缺少事件签名令牌，请检查发布包中的 Docker 托管器配置。");
   process.exit(1);
 }
-if (NAPCAT_TOKEN.length < 16) {
-  console.error("NAPCAT_TOKEN 必须设置为至少 16 个字符，并与 NapCat HTTP 服务器适配器的 token 相同。");
+if (NAPCAT_TOKEN.length < 16 && (dockerSupervised || !dashboardPassword)) {
+  console.error("请设置有效的 NAPCAT_TOKEN，或通过已设密码的 Bot WebUI 完成 OneBot 配置。");
   process.exit(1);
 }
 
@@ -208,6 +219,7 @@ function qqUpdateState() {
 var napcatClient = new NapCatClient({
   baseUrl: napcatBaseUrl,
   token: NAPCAT_TOKEN,
+  requireToken: true,
   qqOutbox: {
     statePath: path.join(qqStateDirectory, "qq-outbox.json"),
     forcePause: process.env.QQ_SEND_PAUSED === "1",
@@ -261,7 +273,7 @@ var adminDataDirectory = path.join(path.dirname(CONFIG_PATH), "admin");
 var botLog = createBotLog(path.join(adminDataDirectory, "log"), {
   getSecrets: function () {
     var config = safeLoadConfig();
-    var secrets = [NAPCAT_TOKEN, dashboardPassword, process.env.ONEBOT_EVENT_TOKEN, process.env.STREAM_ROBOT_UPDATE_ADMIN_TOKEN,
+    var secrets = [NAPCAT_TOKEN, dashboardPassword, ONEBOT_EVENT_TOKEN, process.env.STREAM_ROBOT_UPDATE_ADMIN_TOKEN,
       process.env.NAPCAT_WEBUI_TOKEN, process.env.WEBUI_TOKEN];
     if (config) {
       var cookie = config.dynamicCookie || "";
@@ -407,10 +419,16 @@ function scheduleDanmuReconcile(delayMs) {
 }
 
 var dynamicsMonitor = createDynamicsMonitor(napcatClient, loadConfig);
+var eventBindFailed = false;
 var webApp = createWebApp(napcatClient, {
   port: WEB_PORT,
   eventPort: ONEBOT_EVENT_PORT,
+  eventToken: ONEBOT_EVENT_TOKEN,
+  eventBindFailed: function () { return eventBindFailed; },
   dashboardPassword: dashboardPassword,
+  oneBotSettings: oneBotSettings,
+  napcatManagement: createNapCatManagement(),
+  botRestart: botRestart,
   dynamicsMonitor: dynamicsMonitor,
   testGroups: testGroups,
   adminCommands: adminCommands,
@@ -424,7 +442,7 @@ var webApp = createWebApp(napcatClient, {
     scheduleDanmuReconcile();
   }
 });
-if (String(process.env.ONEBOT_EVENT_TOKEN || "").trim().length < 16) {
+if (ONEBOT_EVENT_TOKEN.length < 16) {
   console.warn("[OneBot] QQ 事件回调已停用，请配置 ONEBOT_EVENT_TOKEN 和 NapCat HTTP 客户端签名密钥");
 }
 webApp.biliAuth.start();
@@ -455,6 +473,10 @@ var eventServer = ONEBOT_EVENT_PORT ? require("node:http").createServer(function
   if (/^\/onebot\/event\/?(?:\?|$)/i.test(req.url)) return webApp.app(req, res);
   res.writeHead(404).end();
 }).listen(ONEBOT_EVENT_PORT, WEB_HOST) : null;
+eventServer?.on("error", function (error) {
+  eventBindFailed = true;
+  console.error("[OneBot] 回调端口 %d 启动失败 [%s]，可在 WebUI 修改端口。", ONEBOT_EVENT_PORT, error.code || "UNKNOWN");
+});
 
 // ===== 轮询（绝对时间对齐，修正累积时间偏移） =====
 // 使用递归 setTimeout 对齐到固定时刻（如每 30 秒的整点边界），

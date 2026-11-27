@@ -1,6 +1,6 @@
 # QQ 管理员模式
 
-1. 源码部署时生成至少 16 个字符的随机令牌，例如执行 `python -c "import secrets; print(secrets.token_urlsafe(32))"`。把同一个值填入 Bot 的 `.env` 中的 `ONEBOT_EVENT_TOKEN` 和 NapCat **HTTP 客户端**的 `token`。消息格式选择数组。上报地址使用 Bot 本机的回调端口，设置 `ONEBOT_EVENT_PORT=3002` 时为 `http://127.0.0.1:3002/onebot/event`。保存后重启 Bot。全部 QQ 事件都经过签名验证。Docker Compose 自动配置密钥和内部回调端口。
+1. 源码部署时生成至少 16 个字符的随机令牌，例如执行 `python -c "import secrets; print(secrets.token_urlsafe(32))"`。在 WebUI 的「OneBot 管理」为 Bot 连接和 NapCat **HTTP 客户端**填写同一个事件签名令牌。手动部署也可以通过 Bot 的 `.env` 中的 `ONEBOT_EVENT_TOKEN` 配置。消息格式选择数组。上报地址使用 Bot 本机的回调端口，例如 `http://127.0.0.1:3002/onebot/event`。保存后重启 Bot。全部 QQ 事件都经过签名验证。Docker Compose 自动配置密钥和内部回调端口。
 2. 在 WebUI 的「监听对象 → 设置 → 管理员模式」开启模式，填写至少一个管理员 QQ 号。账号用逗号或换行分隔，最多 20 个。加入名单即允许该账号从本群查询整个 Bot 的日志和请求重启。旧配置若有多个监听对象使用同一个群号，请先为它们设置独立的群号。
 3. 在对应的 QQ 群用名单中的账号 @ 机器人，然后发送指令，例如 `@机器人 /help`。
 

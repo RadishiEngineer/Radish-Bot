@@ -69,6 +69,18 @@ NapCat 是一个基于 QQNT 的 OneBot 11 协议实现框架，本机器人依�
 2. 启动 NapCat，扫描二维码登录你的 QQ 机器人账号
 3. 确认 NapCat WebUI 可以正常访问（默认地址通常是 http://127.0.0.1:6099 或 http://127.0.0.1:8100，具体看你的配置）
 
+#### 在 Bot WebUI 启动、扫码和配置 OneBot
+
+在 Bot 的 `.env` 中设置 `STREAM_ROBOT_WEBUI_PASSWORD`（至少 24 个字符），使用用户名 `admin` 登录后台，再打开「OneBot 管理」。
+
+- `NAPCAT_WEBUI_URL` 指向 NapCat 管理面板，默认 `http://127.0.0.1:6099`。设置 `NAPCAT_WEBUI_CONFIG` 指向 NapCat 的 `webui.json`，或设置 `NAPCAT_WEBUI_TOKEN` 为 NapCat 面板令牌。
+- Windows 本机使用 `NAPCAT_LAUNCH_FILE` 指向已安装的 `launcher.bat` 或启动程序的绝对路径。Linux 使用已安装的可执行文件或可执行启动脚本。需要参数时，把参数写成 `NAPCAT_LAUNCH_ARGS` 的 JSON 数组。
+- 点「启动 NapCat」，用手机 QQ 扫描页面上的二维码。如果 NapCat 已在运行，页面会直接获取登录状态。NapCat 开启了面板二次验证时，在页面中输入验证码后继续。
+- 登录 QQ 后，在「NapCat OneBot 适配器」选择已有的 HTTP 服务端和客户端，或分别新增。HTTP 客户端使用页面显示的回调端口和 `/onebot/event` 路径。
+- 在「Bot 连接」使用相同的 HTTP 令牌和事件签名，保存后重启 Bot。保存的 OneBot 设置优先于 `.env` 中的对应字段。「测试连接」调用 OneBot 查询登录账号。「回调」状态显示最近一次收到签名事件的时间。
+
+也可以按下文手动配置 NapCat 和 Bot。
+
 ### 第二阶段：在 NapCat 中添加 HTTP 服务器适配器
 
 这是最关键的一步。NapCat 有多种网络适配器，本机器人需要的是 **HTTP 服务器**（HTTP Server）适配器，用于接收本机器人发出的 API 请求。

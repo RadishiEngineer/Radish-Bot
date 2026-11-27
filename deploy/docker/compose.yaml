@@ -21,6 +21,8 @@ services:
       TZ: ${TZ:-Asia/Shanghai}
       ACCOUNT: ${ACCOUNT:-}
       STREAM_ROBOT_SERVICE: napcat
+      NAPCAT_START_MODE: ${NAPCAT_START_MODE:-auto}
+      NAPCAT_CONTROL_DIR: /app/napcat-control
       ONEBOT_EVENT_PORT: "3002"
     ports:
       - "${NAPCAT_BIND_ADDRESS:-127.0.0.1}:${NAPCAT_WEBUI_PORT:-6099}:6099"
@@ -28,6 +30,7 @@ services:
       - ./data/napcat:/app/napcat/config
       - ./data/QQ:/app/.config/QQ
       - ./data/plugins:/app/napcat/plugins
+      - ./data/napcat-control:/app/napcat-control
 
   stream-robot:
     <<: *runtime
@@ -39,6 +42,8 @@ services:
     environment:
       TZ: ${TZ:-Asia/Shanghai}
       STREAM_ROBOT_SERVICE: bot
+      NAPCAT_START_MODE: ${NAPCAT_START_MODE:-auto}
+      NAPCAT_CONTROL_DIR: /app/napcat-control
       STREAM_ROBOT_UPDATE_MODE: image
       WEB_HOST: 0.0.0.0
       WEB_PORT: "3001"
@@ -56,3 +61,4 @@ services:
       - ./data/bot:/opt/stream-robot/data
       - ./data/napcat:/app/napcat/config:ro
       - ./data/QQ:/app/.config/QQ:ro
+      - ./data/napcat-control:/app/napcat-control

@@ -28,6 +28,10 @@
           <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="8" cy="8" r="3"/><circle cx="17" cy="8" r="3"/><path d="M2.5 20c.4-4 2.2-6 5.5-6s5.1 2 5.5 6M13 15.2c1-.8 2.3-1.2 4-1.2 3.1 0 4.6 2 5 6"/></svg>
           <span>监听管理</span>
         </button>
+        <button class="nav-item" type="button" data-view-target="onebot" aria-label="OneBot 管理" title="OneBot 管理">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="7" height="7" rx="2"/><rect x="14" y="13" width="7" height="7" rx="2"/><path d="M10 7.5h3.5a4 4 0 0 1 4 4V13M14 16.5h-3.5a4 4 0 0 1-4-4V11"/></svg>
+          <span>OneBot 管理</span>
+        </button>
       </nav>
 
       <div class="sidebar-bottom">
@@ -204,6 +208,71 @@
             <button id="btn-reset-offline-template" class="btn btn-quiet" type="button">恢复默认</button>
           </div>
         </section>
+      </section>
+
+      <section class="page-view" data-view="onebot" hidden>
+        <header class="page-header page-header-row">
+          <div>
+            <h1>OneBot 管理</h1>
+            <p class="page-description">管理 OneBot 11 HTTP 连接、QQ 扫码登录和 NapCat 网络适配器。</p>
+          </div>
+          <button id="onebot-reload" class="btn btn-secondary" type="button">刷新状态</button>
+        </header>
+        <p id="onebot-page-error" class="onebot-feedback" role="status" hidden></p>
+        <div id="onebot-content" class="settings-stack" hidden>
+          <section class="content-card settings-section">
+            <div class="section-heading">
+              <div><h2>NapCat 登录</h2><p id="onebot-deployment"></p></div>
+              <span id="onebot-login-badge" class="room-admin-status" role="status">检查中</span>
+            </div>
+            <div class="onebot-login-panel">
+              <div>
+                <p id="onebot-login-message" role="status"></p>
+                <div class="onebot-actions">
+                  <button id="onebot-start-napcat" class="btn btn-primary" type="button" hidden>启动 NapCat</button>
+                  <button id="onebot-refresh-qr" class="btn btn-secondary" type="button" hidden>刷新二维码</button>
+                </div>
+                <form id="onebot-unlock-form" class="onebot-actions" hidden>
+                  <label for="onebot-totp">二次验证码</label>
+                  <input class="form-control" id="onebot-totp" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required>
+                  <button class="btn btn-secondary" type="submit">验证</button>
+                </form>
+              </div>
+              <div id="onebot-qr-panel" class="onebot-qr-panel" hidden>
+                <img id="onebot-qr" alt="QQ 登录二维码" width="184" height="184">
+              </div>
+            </div>
+          </section>
+          <section class="content-card settings-section">
+            <div class="section-heading"><div><h2>Bot 连接</h2><p id="onebot-settings-description"></p></div></div>
+            <form id="onebot-bot-form" class="onebot-form">
+              <div class="onebot-fields">
+                <label class="form-group">OneBot HTTP 地址<input class="form-control" id="onebot-http-url" type="url" required maxlength="2048"></label>
+                <label class="form-group">OneBot HTTP 令牌<input class="form-control" id="onebot-http-token" type="password" maxlength="256" autocomplete="new-password"></label>
+                <label class="form-group">独立回调端口<input class="form-control" id="onebot-event-port" type="number" min="1" max="65535" placeholder="留空使用 WebUI 端口"></label>
+                <label class="form-group">事件签名令牌<input class="form-control" id="onebot-event-token" type="password" maxlength="256" autocomplete="new-password"></label>
+              </div>
+              <label id="onebot-disable-events-label" class="onebot-check"><input id="onebot-disable-events" type="checkbox">停用事件回调</label>
+              <p id="onebot-callback" class="field-hint"></p>
+              <p id="onebot-bot-status" class="onebot-feedback" role="status" hidden></p>
+              <div class="onebot-actions">
+                <button id="onebot-test" class="btn btn-secondary" type="button">测试连接</button>
+                <button id="onebot-save-bot" class="btn btn-primary" type="submit">保存连接</button>
+                <button id="onebot-restart-bot" class="btn btn-secondary" type="button" hidden>重启 Bot 使其生效</button>
+              </div>
+            </form>
+          </section>
+          <section class="content-card settings-section">
+            <div class="section-heading">
+              <div><h2>NapCat OneBot 适配器</h2><p>HTTP 服务端接收 Bot 请求，HTTP 客户端向 Bot 上报事件。</p></div>
+              <button id="onebot-load-adapters" class="btn btn-secondary" type="button">读取适配器</button>
+            </div>
+            <div class="onebot-form">
+              <p id="onebot-adapter-status" class="onebot-feedback" role="status">请登录 QQ 后读取适配器。</p>
+              <div id="onebot-adapter-grid" class="onebot-fields" hidden></div>
+            </div>
+          </section>
+        </div>
       </section>
 
       <section class="page-view" data-view="settings" hidden>
@@ -693,5 +762,6 @@
   <script src="app.js"></script>
   <script src="vendor/qrcode.js"></script>
   <script src="bili-auth-ui.js"></script>
+  <script src="onebot-ui.js"></script>
 </body>
 </html>

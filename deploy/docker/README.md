@@ -23,7 +23,11 @@ docker compose logs -f --tail=100 stream-robot
 docker compose exec stream-robot python3 -c "import json; print(json.load(open('/opt/stream-robot/data/webui-auth.json'))['password'])"
 ```
 
-首次登录 QQ 可按容器日志中的二维码提示操作，也可使用 NapCat 自身面板：
+首次登录 QQ 时，进入 Bot 后台的「OneBot 管理」，使用手机 QQ 扫描页面中的二维码并确认登录。该页也可以测试 OneBot 连接、查看 Compose 托管的默认适配器，以及新增或编辑自定义 HTTP 适配器。
+
+如果希望由页面启动 NapCat，在 Docker 部署目录的 `.env` 中设为 `NAPCAT_START_MODE=manual`，再运行 `docker compose up -d --build`。NapCat 容器进入等待后，在「OneBot 管理」点「启动 NapCat」。首次启动请求保存在 `data/napcat-control/`，后续容器重启时会自动拉起 NapCat 进程。容器启停使用 Compose。
+
+也可以使用 NapCat 自身面板登录：
 
 1. 打开 http://127.0.0.1:6099/webui 。
 2. 用下面的命令查看自动生成的 **NapCat 面板登录口令**，在该面板登录并扫码：

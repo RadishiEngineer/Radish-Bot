@@ -48,6 +48,7 @@ class NapCatClient {
     opts = opts || {};
     var rawUrl = (opts.baseUrl || "http://127.0.0.1:3000").replace(/\/+$/, "");
     this.token = opts.token || "";
+    this.requireToken = opts.requireToken === true;
 
     // 解析并校验 baseUrl
     try {
@@ -65,13 +66,16 @@ class NapCatClient {
     this._mod = this._isHttps ? https : http;
     this._agent = this._isHttps ? _httpsAgent : _httpAgent;
     this._defaultPort = this._parsed.port || (this._isHttps ? 443 : 80);
-    this._hostname = this._parsed.hostname;
+    this._hostname = this._parsed.hostname.replace(/^\[|\]$/g, "");
     this._basePath = this._parsed.pathname.replace(/\/+$/, "");
     this._authHeader = this.token ? "Bearer " + this.token : "";
     this.qqOutbox = createQQOutbox(opts.qqOutbox);
   }
 
   _request(action, params, method, beforeWrite) {
+    if (this.requireToken && this.token.length < 16) {
+      return Promise.reject(new QQSendError("QQ_UNAUTHORIZED", "尚未配置 OneBot HTTP 令牌"));
+    }
     var self = this;
     return new Promise(function (resolve, reject) {
       // 校验 action 名只含字母数字下划线
@@ -323,6 +327,7 @@ class NapCatClient {
   }
 
   async checkRoot() {
+    if (this.requireToken && this.token.length < 16) return { ok: false, error: "尚未配置 OneBot HTTP 令牌" };
     var self = this;
     return new Promise(function (resolve) {
       if (!allowRequest()) {
