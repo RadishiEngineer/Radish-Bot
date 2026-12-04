@@ -4,7 +4,7 @@
  * B站直播上舰监控（集成自 bili-guard-monitor-nodejs）
  *
  * 监控指定B站直播间（弹幕 WebSocket，由 danmu-ws 提供连接），当有观众开通 / 续费
- * 舰长 / 提督 / 总督 时，按模板通过 NapCat OneBot HTTP API 发送群消息。
+ * 舰长 / 提督 / 总督 时，按模板通过 OneBot HTTP API 发送群消息。
  *
  * 配置：
  * - config.guardMonitorEnabled       全局总开关
@@ -86,11 +86,11 @@ class Deduper {
 
 /**
  * 创建上舰监控模块
- * @param {object} napcatClient NapCat OneBot HTTP 客户端
+ * @param {object} onebotClient OneBot HTTP 客户端
  * @param {Function} getConfig 配置读取函数（loadConfig）
  * @param {object} hub danmu-ws 的 DanmuHub（提供 'cmd' 事件）
  */
-function createGuardMonitor(napcatClient, getConfig, hub) {
+function createGuardMonitor(onebotClient, getConfig, hub) {
   // 支持注入配置读取器（测试隔离），缺省读取真实配置
   var configLoader = typeof getConfig === "function" ? getConfig : loadConfig;
   // 每个实际房间号一个去重器
@@ -144,7 +144,7 @@ function createGuardMonitor(napcatClient, getConfig, hub) {
       var sent = false;
       try {
         var eventAt = Number(ev.startTime) * 1000 || receivedAt;
-        var delivery = await napcatClient.sendGroupMsg(room.groupId, message, {
+        var delivery = await onebotClient.sendGroupMsg(room.groupId, message, {
           source: "guard", room, eventId: key && ["guard", session.actualRoomId, key],
           occurredAt: eventAt, expiresAt: Math.min(receivedAt, eventAt) + 45_000, dedupeMs: 300_000
         });

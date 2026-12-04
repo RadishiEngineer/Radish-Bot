@@ -112,13 +112,13 @@ function hasAnyFollowerFeature(room, config) {
  * 首次获得某个对象的数据只建立基线，绝不把已有粉丝当作本次新增。
  * 全程持有配置互斥锁（长周期"load→处理→save"读改写，避免旧快照回滚其它模块的 runtime 状态）。
  */
-function checkFollowers(napcatClient, overrideConfig, nowOverride) {
+function checkFollowers(onebotClient, overrideConfig, nowOverride) {
   return withConfigLock(function () {
-    return runFollowerCheck(napcatClient, overrideConfig, nowOverride);
+    return runFollowerCheck(onebotClient, overrideConfig, nowOverride);
   });
 }
 
-async function runFollowerCheck(napcatClient, overrideConfig, nowOverride) {
+async function runFollowerCheck(onebotClient, overrideConfig, nowOverride) {
   var config = overrideConfig || loadConfig();
   if (!config.enabled || !Array.isArray(config.rooms) || !config.rooms.length) {
     return { checked: 0, notified: 0, errors: 0, skipped: "disabled_or_no_rooms" };
@@ -160,7 +160,7 @@ async function runFollowerCheck(napcatClient, overrideConfig, nowOverride) {
   var sundayKey = dateKeyOfUtcCalendar(sunday);
   var sundayStart = shanghaiMidnightMs(sunday);
   var notified = 0;
-  var resumeAfter = napcatClient?.qqOutbox?.control().resumeAfter || 0;
+  var resumeAfter = onebotClient?.qqOutbox?.control().resumeAfter || 0;
 
   for (var i = 0; i < watched.length; i++) {
     var room = watched[i];
@@ -212,11 +212,11 @@ async function runFollowerCheck(napcatClient, overrideConfig, nowOverride) {
           if (growth.crossed.length) blocks.push({ template: roomSetting(room, "followerMilestoneTemplate", config),
             vars: { name, fans: growth.fans, milestone: growth.crossed.join("、"),
               delta: growth.fans - growth.previousFans, change: growth.fans - growth.previousFans } });
-          notified += await sendFollowerMessages(napcatClient, room, blocks,
+          notified += await sendFollowerMessages(onebotClient, room, blocks,
             ["follower-growth", uid, growth.hasChampagne ? growth.champagneBase : null, growth.crossed], growth.at);
           suppressDuplicateMilestones = true;
         } catch (error) {
-          var retryGrowth = canRetryFollowerNotice(napcatClient, error, growth.at);
+          var retryGrowth = canRetryFollowerNotice(onebotClient, error, growth.at);
           handled = Boolean(error?.code?.startsWith("QQ_")) && !retryGrowth;
           if (retryGrowth) state.pendingGrowth = growth;
           suppressDuplicateMilestones = error?.code === "QQ_UNKNOWN";
@@ -285,7 +285,7 @@ async function runFollowerCheck(napcatClient, overrideConfig, nowOverride) {
       var boardAt = state.pendingBoard?.week === reportKey ? state.pendingBoard.at : sampledAt;
       try {
         if (sampledAt < boardAt + FOLLOWER_NOTICE_TTL) {
-          notified += await sendFollowerMessages(napcatClient, room, [{
+          notified += await sendFollowerMessages(onebotClient, room, [{
             template: roomSetting(room, "followerBoardTemplate", config), vars: {
               name: await resolveStreamerName(room, config), fans: fans, change: Math.abs(change), delta: change,
               changeSign: change > 0 ? "+" : (change < 0 ? "-" : ""), trendMessage: trendTemplate,
@@ -295,7 +295,7 @@ async function runFollowerCheck(napcatClient, overrideConfig, nowOverride) {
           boardSent = true;
         }
       } catch (error) {
-        var retryBoard = canRetryFollowerNotice(napcatClient, error, boardAt);
+        var retryBoard = canRetryFollowerNotice(onebotClient, error, boardAt);
         boardHandled = Boolean(error?.code?.startsWith("QQ_")) && !retryBoard;
         if (retryBoard) state.pendingBoard = { week: reportKey, at: boardAt };
         if (!["QQ_PAUSED", "QQ_EXPIRED", "QQ_UNAUTHORIZED", "QQ_STOPPED"].includes(error?.code)) {

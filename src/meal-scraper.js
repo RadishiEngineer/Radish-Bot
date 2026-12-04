@@ -33,7 +33,7 @@ const MEAL_TYPES = ["早餐", "午餐", "晚餐", "夜宵"];
 function requestText(source) {
   return new Promise(function (resolve, reject) {
     var request = https.get(source.url, {
-      headers: { "User-Agent": "Stream-Robot/1.0 (+local menu refresh)", "Accept": "text/html,application/xhtml+xml" },
+      headers: { "User-Agent": "RadishBot/1.0 (+local menu refresh)", "Accept": "text/html,application/xhtml+xml" },
       timeout: 10000
     }, function (response) {
       if (response.statusCode < 200 || response.statusCode >= 300) { response.resume(); return reject(new Error(source.name + " 返回 " + response.statusCode)); }

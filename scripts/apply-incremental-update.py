@@ -296,7 +296,7 @@ class Transaction:
 
     def validate(self):
         if not (self.target / 'src').is_dir() or not (self.target / 'package.json').is_file():
-            raise ValueError('Target is not an existing Stream Robot project')
+            raise ValueError('Target is not an existing RadishBot project')
         manifest_path = ensure_plain(self.package / 'manifest.json')
         if manifest_path.stat().st_size > 4 * 1024 * 1024:
             raise ValueError('Manifest exceeds limit')

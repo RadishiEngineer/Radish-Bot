@@ -190,16 +190,16 @@ function createConversationStore(options) {
       write(seen, key, {}, 2000);
       return false;
     },
-    async quote(gid, message, napcat) {
+    async quote(gid, message, onebotClient) {
       var segment = message.find(function (seg) { return seg && seg.type === "reply"; });
       if (!segment) return "";
       var id = messageId(segment.data && segment.data.id);
       if (!id) return "[引用内容无法获取]";
       var cached = this.getMessage(gid, id);
       if (cached) return cached.text || "[引用消息没有可读取的文本]";
-      if (typeof napcat.getMessage !== "function") return "[引用内容无法获取]";
+      if (typeof onebotClient.getMessage !== "function") return "[引用内容无法获取]";
       try {
-        var original = await napcat.getMessage(id);
+        var original = await onebotClient.getMessage(id);
         // 必须核对群归属；缺少群号的旧实现只能使用已在本群收到的缓存。
         if (!original || original.message_type !== "group" || String(original.group_id) !== String(gid) ||
             (original.message_id != null && messageId(original.message_id) !== id)) return "[引用内容无法获取]";

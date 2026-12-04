@@ -157,11 +157,12 @@ def require_no_secrets(files, env_paths):
         raise ValueError("Runtime credential detected in release source:\n" + "\n".join(item["variable"] + ": " + item["path"] for item in matches))
 
 
-def project_version(files):
+def project_version(files, *, legacy_baseline=False):
     package = json.loads(files["package.json"].decode("utf-8-sig"))
     version = package.get("version", "")
-    if package.get("name") != "stream-robot" or not VERSION_RE.fullmatch(version):
-        raise ValueError("Expected stream-robot package.json with an explicit stable X.Y.Z version")
+    names = {"radishbot", "stream-robot"} if legacy_baseline else {"radishbot"}
+    if package.get("name") not in names or not VERSION_RE.fullmatch(version):
+        raise ValueError("Expected a RadishBot package.json with an explicit stable X.Y.Z version")
     lock = json.loads(files["package-lock.json"].decode("utf-8-sig"))
     if lock.get("version") != version or lock.get("packages", {}).get("", {}).get("version") != version:
         raise ValueError("package.json and package-lock.json versions must agree")
@@ -209,7 +210,7 @@ def build_source(root, output, secret_envs=None, destination=None):
     manifest = {
         "schemaVersion": 1,
         "type": "source-release",
-        "package": "stream-robot-" + version,
+        "package": "radishbot-" + version,
         "version": version,
         "requirements": {"node": ">=22 <25", "python": ">=3.10 <3.14"},
         "excluded": ["real environment/configuration", "runtime data and databases", "dependencies and virtual environments", "updates, backups, caches and audits", "local test scripts, test fixtures and CI workflows", "Windows ASR prototype and tooling"],

@@ -6,7 +6,7 @@ FROM ${NODE_IMAGE} AS node_runtime
 FROM ${NAPCAT_IMAGE}
 ARG APP_VERSION=1.2.1
 ARG VCS_REF=local
-LABEL org.opencontainers.image.title="Stream-Robot" \
+LABEL org.opencontainers.image.title="RadishBot" \
       org.opencontainers.image.version=${APP_VERSION} \
       org.opencontainers.image.revision=${VCS_REF} \
       org.opencontainers.image.licenses="AGPL-3.0-only"

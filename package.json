@@ -1,7 +1,7 @@
 {
-  "name": "stream-robot",
+  "name": "radishbot",
   "version": "1.2.1",
-  "description": "基于 NapCat 框架的哔哩哔哩直播间开播提醒机器人，带 WebUI 管理界面",
+  "description": "RadishBot 是通过 OneBot 11 接入 QQ 的哔哩哔哩直播提醒机器人，带 WebUI 管理界面",
   "main": "src/index.js",
   "type": "commonjs",
   "scripts": {
@@ -11,7 +11,6 @@
     "release:source": "python scripts/build-source-release.py"
   },
   "keywords": [
-    "napcat",
     "bilibili",
     "live",
     "bot",

@@ -1,6 +1,6 @@
 # 服务器本地 OCR
 
-本功能使用 RapidOCR 3.9.2 + ONNX Runtime 1.23.2 CPU 版，固定中文 PP-OCRv4 mobile 检测与识别模型。Python 进程由 Node.js Bot 懒加载管理，模型只加载一次，通过标准输入输出通信，不监听网络端口，不使用 NapCat 的 `ocr_image` 接口。启动后单张图片识别无需联网或 GPU。
+本功能使用 RapidOCR 3.9.2 + ONNX Runtime 1.23.2 CPU 版，固定中文 PP-OCRv4 mobile 检测与识别模型。Python 进程由 Node.js Bot 懒加载管理，模型只加载一次，通过标准输入输出通信，不监听网络端口，不使用 OneBot 的 `ocr_image` 接口。启动后单张图片识别无需联网或 GPU。
 
 ## Linux 服务器安装
 
@@ -46,9 +46,9 @@ npm run ocr:check
 
 ## 图片获取、负载与超时
 
-图片数据仍来自 QQ 接入层：优先读取已认证 NapCat `get_image` 返回的原图缓存并校验 MD5，无法读取时从经过验证的 QQ 图片 CDN 下载。此步骤是获取原图，不是调用 NapCat OCR。
+图片数据仍来自 QQ 接入层：优先读取OneBot `get_image` 返回的原图缓存并校验 MD5，无法读取时从经过验证的 QQ 图片 CDN 下载。该接口用于获取原图。
 
-Bot 和 NapCat 分容器运行时，如 QQ CDN 不允许下载，需把 NapCat 图片缓存以只读方式挂载到 Bot 容器，并保持 `get_image` 返回的绝对路径在 Bot 中可访问；仅在 NapCat 容器内有缓存，Bot 无法直接读取。
+RadishBot 和 OneBot 服务分容器运行时，如 QQ CDN 不允许下载，需把 OneBot 服务的 QQ 图片缓存以只读方式挂载到 Bot 容器，并保持 `get_image` 返回的绝对路径在 Bot 中可访问；仅在 OneBot 容器内有缓存，Bot 无法直接读取。
 
 图片上限 8MB，像素上限 1600 万，推理前最长边缩放到 2048。OCR 同时推理 1 张图片、使用 1 个推理线程；群管理最多同时执行 2 个图片任务（含图片获取和 AI），最多等待 40 个任务，满队列会跳过并记录日志。文字管理不进入图片队列。
 

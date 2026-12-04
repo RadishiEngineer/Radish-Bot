@@ -117,8 +117,8 @@ def main():
             "STREAM_ROBOT_SERVICE": role,
             "WEB_HOST": "0.0.0.0",
             "WEB_PORT": "3001",
-            "NAPCAT_HTTP_URL": "http://napcat:3000" if role == "bot" else "http://127.0.0.1:3000",
-            "NAPCAT_TOKEN": secrets["NAPCAT_TOKEN"],
+            "ONEBOT_HTTP_URL": "http://napcat:3000" if role == "bot" else "http://127.0.0.1:3000",
+            "ONEBOT_ACCESS_TOKEN": secrets["NAPCAT_TOKEN"],
             "ONEBOT_EVENT_TOKEN": secrets["ONEBOT_EVENT_TOKEN"],
             "STREAM_ROBOT_DATA_DIR": str(BOT_ROOT / "data"),
             "STREAM_ROBOT_UPDATE_MODE": "image",
@@ -126,7 +126,7 @@ def main():
         if role != "napcat":
             bot_env["STREAM_ROBOT_WEBUI_PASSWORD"] = prepare_bot_webui_password(BOT_ROOT / "data")
         commands = [
-            ("NapCat", ["bash", "/app/entrypoint.sh"], "/app", napcat_env),
+            ("OneBot", ["bash", "/app/entrypoint.sh"], "/app", napcat_env),
             ("Bot", ["node", str(BOT_ROOT / "src" / "index.js")], str(BOT_ROOT), bot_env),
         ]
         if role == "napcat":

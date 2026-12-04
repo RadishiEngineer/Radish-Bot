@@ -9,6 +9,15 @@ import zipfile
 
 sys.dont_write_bytecode = True
 
+DOCKER_README_LINKS = (
+    (b"](../../README.md#", b"](README.source.md#"),
+    (b"](../../docs/", b"](docs/"),
+    (b"](../../LICENSE)", b"](LICENSE)"),
+    (b"](../../ocr/", b"](ocr/"),
+)
+DOCKER_GUIDE_LINK = b"](deploy/docker/README.md)"
+PACKAGED_DOCKER_GUIDE_LINK = b"](README.md)"
+
 def load_builder(root):
     spec = importlib.util.spec_from_file_location(
         "source_builder", root / "scripts" / "build-source-release.py"
@@ -57,10 +66,13 @@ def main():
         parser.error("version must be X.Y.Z")
     source = builder.collect_files(args.source, include_deploy=True)
     source_readme = args.source / "README.source.md"
-    if template_root.resolve() == args.source.resolve() and source_readme.is_file():
+    rebuilding_docker_release = template_root.resolve() == args.source.resolve()
+    if rebuilding_docker_release and source_readme.is_file():
         if builder.is_link(source_readme):
             raise ValueError("Invalid source README")
-        source["README.md"] = source_readme.read_bytes()
+        source["README.md"] = source_readme.read_bytes().replace(
+            PACKAGED_DOCKER_GUIDE_LINK, DOCKER_GUIDE_LINK
+        )
     old_version = builder.project_version(source)
     if tuple(map(int, args.version.split("."))) < tuple(map(int, old_version.split("."))):
         parser.error(f"version must be {old_version} or newer")
@@ -79,14 +91,19 @@ def main():
         if builder.is_link(path) or not path.is_file():
             raise ValueError(f"Invalid Docker template file: {name}")
         docker[name] = path.read_bytes()
-    docker["README.source.md"] = source["README.md"]
+    docker["README.source.md"] = source["README.md"].replace(DOCKER_GUIDE_LINK, PACKAGED_DOCKER_GUIDE_LINK)
     docker_readme = docker["README.md"]
+    if rebuilding_docker_release:
+        for source_link, packaged_link in DOCKER_README_LINKS:
+            docker_readme = docker_readme.replace(packaged_link, source_link)
     docker_readme = replace_version(docker_readme, "当前版本 `", args.version)
-    docker["README.md"] = replace_version(docker_readme, "stream-robot-docker-", args.version)
+    docker["README.md"] = replace_version(docker_readme, "radishbot-docker-", args.version)
     docker["Dockerfile"] = replace_version(docker["Dockerfile"], "ARG APP_VERSION=", args.version)
     docker["compose.yaml"] = replace_version(docker["compose.yaml"], 'APP_VERSION: "', args.version)
     for name in builder.DOCKER_TEMPLATE_FILES:
         source[template_prefix + name] = docker[name]
+    for source_link, packaged_link in DOCKER_README_LINKS:
+        docker["README.md"] = docker["README.md"].replace(source_link, packaged_link)
     env_paths = [args.source / ".env", template_root / ".env", *args.secret_env]
     builder.require_no_secrets(source, env_paths)
     builder.require_no_secrets(docker, env_paths)
@@ -99,11 +116,11 @@ def main():
         target = source_dir / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
-    source_zip = args.output / f"stream-robot-source-{args.version}.zip"
+    source_zip = args.output / f"radishbot-source-{args.version}.zip"
     source_manifest = builder.build_source(source_dir, source_zip, args.secret_env, source_dir)
     verify_archive(builder, source_zip, "SOURCE_MANIFEST.json", source, source_manifest)
 
-    docker_name = f"stream-robot-docker-{args.version}"
+    docker_name = f"radishbot-docker-{args.version}"
     docker_zip = args.output / (docker_name + ".zip")
     if docker_zip.name.encode() not in docker["README.md"]:
         raise ValueError("Docker README does not reference the generated archive")

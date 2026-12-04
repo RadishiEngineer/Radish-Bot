@@ -2,7 +2,7 @@
 
 /**
  * AI托管事件处理模块
- * 接收 NapCat 上报的 OneBot 11 事件，当发通知的 QQ 群里：
+ * 接收 OneBot 服务 上报的 OneBot 11 事件，当发通知的 QQ 群里：
  *  - 有人 @ 机器人    -> 预设回复 -> Workers AI -> 兜底回复
  *  - 机器人被戳一戳    -> 回复 aiPokeReply
  * 开关与回复内容均可针对每个监听对象单独设置（room.settings），
@@ -223,7 +223,7 @@ async function getLatestContentReply(room, config, dynamicsMonitor, options) {
       url: link,
       id: String(dynamic.id || "")
     }, name + " 的最新" + type + (summary ? "\n" + summary : "") + "\n链接：" + link),
-    // pic 已在 bilibili.js 中校验为 B 站 HTTPS CDN 地址，交由 NapCat 下载发送。
+    // pic 已在 bilibili.js 中校验为 B 站 HTTPS CDN 地址，交由 OneBot 服务 下载发送。
     imageUrl: dynamic.pic || ""
   };
 }
@@ -283,13 +283,13 @@ function getMonitoringReply(text, room, config, dynamicsMonitor) {
   });
 }
 
-function createEventHandler(napcatClient, getConfig, dynamicsMonitor, saveRuntimeConfig, adminCommands) {
+function createEventHandler(onebotClient, getConfig, dynamicsMonitor, saveRuntimeConfig, adminCommands) {
   var selfId = null;
   var selfIdPromise = null;
   var conversations = createConversationStore({ statePath: process.env.STREAM_ROBOT_AI_CONTEXT_PERSIST === "0" ? null :
     require("path").join(require("path").dirname(require("./config").CONFIG_PATH), "ai-context.json") });
   var groupQueues = new Map();
-  var moderator = createModerator(napcatClient, getAiImageContent);
+  var moderator = createModerator(onebotClient, getAiImageContent);
 
   // 回复冷却记录：key = groupId:type, value = 上次回复时间戳
   var cooldownMap = {};
@@ -372,7 +372,7 @@ function createEventHandler(napcatClient, getConfig, dynamicsMonitor, saveRuntim
   function getSelfId(fresh) {
     if (selfId && !fresh) return Promise.resolve(selfId);
     if (selfIdPromise) return selfIdPromise;
-    selfIdPromise = napcatClient.getLoginInfo()
+    selfIdPromise = onebotClient.getLoginInfo()
       .then(function (info) {
         selfId = String((info && info.user_id) || "");
         return selfId;
@@ -455,13 +455,13 @@ function createEventHandler(napcatClient, getConfig, dynamicsMonitor, saveRuntim
       segments.push({ type: "reply", data: { id: messageId } });
     }
     segments.push({ type: "text", data: { text: text } });
-    // 原创餐食插画使用 NapCat 支持的 base64:// 文件资源；其他既有回复继续使用 URL。
+    // 原创餐食插画使用 OneBot 服务 支持的 base64:// 文件资源；其他既有回复继续使用 URL。
     if (imageFile) {
       segments.push({ type: "image", data: { file: imageFile, summary: imageSummary || "配图" } });
     } else if (imageUrl) {
       segments.push({ type: "image", data: { url: imageUrl } });
     }
-    return napcatClient.sendGroupMsg(gid, segments, metadata)
+    return onebotClient.sendGroupMsg(gid, segments, metadata)
       .then(function (result) {
         if (result?.duplicate) return false;
         if (result && result.message_id != null) conversations.cacheMessage(gid, result.message_id, text, true);
@@ -482,7 +482,7 @@ function createEventHandler(napcatClient, getConfig, dynamicsMonitor, saveRuntim
 
       var gid = payload.group_id;
       if (!gid) return Promise.resolve();
-      if (napcatClient.qqOutbox?.control().paused) return Promise.resolve();
+      if (onebotClient.qqOutbox?.control().paused) return Promise.resolve();
       var occurredAt = Number.isSafeInteger(payload.time) && payload.time > 0 ? payload.time * 1000 : receivedAt;
       // Allow for the upstream event's second precision at the moment of capture.
       var expiresAt = Math.min(occurredAt + 60_000, receivedAt + 45_000);
@@ -652,7 +652,7 @@ function createEventHandler(napcatClient, getConfig, dynamicsMonitor, saveRuntim
             var rolePrompt = roomSetting(room, "aiRolePrompt", config);
             var sessionKey = qqId(payload.user_id) && payload.sub_type !== "anonymous" ? String(gid) + ":" + qqId(payload.user_id) : "";
             var fingerprint = conversations.fingerprint([rolePrompt, anchorQQ, identity, providerConfig || config.aiProviderConfig]);
-            return conversations.quote(gid, msg, napcatClient).then(function (quotedMessage) {
+            return conversations.quote(gid, msg, onebotClient).then(function (quotedMessage) {
               var context = {
                 aiProviderConfig: providerConfig,
                 rolePrompt: rolePrompt,

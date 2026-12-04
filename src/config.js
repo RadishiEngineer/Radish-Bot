@@ -61,7 +61,14 @@ const DEFAULT_AI_RULES = [
   { match: "exact", keywords: ["网站功能", "网站有什么功能", "功能"], replies: ["本机器人可监测主播开播、下播、图文动态和投稿视频，并向已配置的 QQ 群发送通知。"] },
   { match: "exact", keywords: ["当前状态", "机器人状态"], replies: ["{{status}}"] }
 ];
-const DEFAULT_AI_ROLE_PROMPT = "你叫 Stream-Robot，是本 QQ 群的直播提醒与日常交流助手。请友好、简洁地回答大家的问题；可以介绍机器人功能、进行自然聊天。遇到不确定或超出能力范围的问题，坦诚说明并建议联系管理员。";
+const DEFAULT_AI_ROLE_PROMPT = "你叫 RadishBot，是本 QQ 群的直播提醒与日常交流助手。请友好、简洁地回答大家的问题；可以介绍机器人功能、进行自然聊天。遇到不确定或超出能力范围的问题，坦诚说明并建议联系管理员。";
+const LEGACY_AI_ROLE_PROMPT = DEFAULT_AI_ROLE_PROMPT.replace("RadishBot", "Stream-Robot");
+
+function sanitizeAiRolePrompt(prompt) {
+  if (typeof prompt !== "string" || prompt === LEGACY_AI_ROLE_PROMPT) return DEFAULT_AI_ROLE_PROMPT;
+  return prompt.slice(0, 4000);
+}
+
 const DEFAULT_AI_PROVIDER_CONFIG = {
   provider: "cloudflare",
   model: "",
@@ -440,7 +447,7 @@ const SETTINGS_KEYS = {
   aiProviderConfig: "aiProviderConfig",
   aiAtReply: "str2000",
   aiPokeReply: "str2000",
-  aiRolePrompt: "str4000",
+  aiRolePrompt: "aiRolePrompt",
   aiAnchorQQ: "qqList",
   aiAnchorAutoReply: "bool",
   aiRules: "aiRules",
@@ -514,6 +521,8 @@ function sanitizeSettings(raw) {
       out[k] = parseAnchorQQs(v).join(",");
     } else if (t === "str2000" && typeof v === "string") {
       out[k] = v.slice(0, 2000);
+    } else if (t === "aiRolePrompt" && typeof v === "string") {
+      out[k] = sanitizeAiRolePrompt(v);
     } else if (t === "str4000" && typeof v === "string") {
       out[k] = v.slice(0, 4000);
     } else if (t === "str5000" && typeof v === "string" && v.trim().length > 0) {
@@ -841,7 +850,7 @@ function loadConfig() {
       moderationWarningCooldownSec: typeof parsed.moderationWarningCooldownSec === "number" && Number.isFinite(parsed.moderationWarningCooldownSec) && parsed.moderationWarningCooldownSec >= 0 && parsed.moderationWarningCooldownSec <= 3600 ? parsed.moderationWarningCooldownSec : 10,
       aiAtReply: typeof parsed.aiAtReply === "string" ? parsed.aiAtReply : "",
       aiPokeReply: typeof parsed.aiPokeReply === "string" ? parsed.aiPokeReply : "",
-      aiRolePrompt: typeof parsed.aiRolePrompt === "string" ? parsed.aiRolePrompt.slice(0, 4000) : DEFAULT_AI_ROLE_PROMPT,
+      aiRolePrompt: sanitizeAiRolePrompt(parsed.aiRolePrompt),
       aiAnchorQQ: (parseAnchorQQs(parsed.aiAnchorQQ) || []).join(","),
       aiAnchorAutoReply: parsed.aiAnchorAutoReply === true,
       aiCooldownSec: typeof parsed.aiCooldownSec === "number" && parsed.aiCooldownSec >= 0 ? parsed.aiCooldownSec : 60,

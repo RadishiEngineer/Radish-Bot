@@ -19,7 +19,7 @@ def build_incremental(root, baseline, output):
     previous = policy.collect_files(baseline, legacy_baseline=True)
     policy.require_no_secrets(current, [root / ".env"])
     to_version = policy.project_version(current)
-    from_version = policy.project_version(previous)
+    from_version = policy.project_version(previous, legacy_baseline=True)
     if from_version == to_version:
         raise ValueError("Baseline and release must have different versions; assign each release a new version")
     if tuple(int(part) for part in from_version.split("-")[0].split(".")) >= tuple(int(part) for part in to_version.split("-")[0].split(".")):
@@ -32,7 +32,7 @@ def build_incremental(root, baseline, output):
         entries.append({"operation": "write" if new is not None else "delete", "path": name, "size": len(new) if new is not None else 0, "sha256": sha(new) if new is not None else None, "previousSha256": sha(old) if old is not None else None})
         if new is not None:
             payload[name] = new
-    label = "stream-robot-update-{}-to-{}".format(from_version, to_version)
+    label = "radishbot-update-{}-to-{}".format(from_version, to_version)
     manifest = {
         "schemaVersion": 2,
         "package": label,
@@ -42,7 +42,7 @@ def build_incremental(root, baseline, output):
         "dataSchemaVersion": 1,
         "rollbackCompatible": True,
         "requirements": {"node": ">=22 <25", "python": ">=3.10 <3.14", "ocrEnvironmentUnchanged": previous.get("ocr/requirements.txt") == current.get("ocr/requirements.txt")},
-        "baseline": "Explicit unpacked stream-robot " + from_version + "; previousSha256 identifies each changed/deleted baseline file",
+        "baseline": "Explicit unpacked release " + from_version + "; previousSha256 identifies each changed/deleted baseline file",
         "preserved": [".env", "data/", "databases", "node_modules/", ".venv-ocr/"],
         "files": entries,
     }

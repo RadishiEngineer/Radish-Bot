@@ -165,13 +165,13 @@ function recordLiveDelivery(status, key, type, session, outcome) {
  * - 与动态转发、粉丝采样等同样"load→处理→save"的任务串行，
  *   避免旧快照落盘回滚 runtime.status 造成重复通知（监听列表越多越易触发）。
  */
-function checkLiveStatus(napcatClient, overrideConfig) {
+function checkLiveStatus(onebotClient, overrideConfig) {
   return withConfigLock(function () {
-    return runLiveStatusCheck(napcatClient, overrideConfig);
+    return runLiveStatusCheck(onebotClient, overrideConfig);
   });
 }
 
-async function runLiveStatusCheck(napcatClient, overrideConfig) {
+async function runLiveStatusCheck(onebotClient, overrideConfig) {
   var config = overrideConfig || loadConfig();
   var configuredInterval = Number(config.checkInterval || process.env.CHECK_INTERVAL);
   var pollInterval = configuredInterval >= CHECK_INTERVAL_MIN && configuredInterval <= CHECK_INTERVAL_MAX
@@ -396,7 +396,7 @@ async function runLiveStatusCheck(napcatClient, overrideConfig) {
 
     // ===== 开播检测（通知开启时只发一次；关闭时仍记录本轮状态） =====
     if (isLive && !liveNotified) {
-      if (!liveNotify || !room.groupId || !napcatClient || Date.now() >= liveDeadline) {
+      if (!liveNotify || !room.groupId || !onebotClient || Date.now() >= liveDeadline) {
         // 关闭开播通知时仍记录本轮开播，避免中途重新开启后补发，也保留下播检测；
         // 无群可发/无发送客户端时同样仅记录（无处发送，不能反复重试）。
         liveNotified = true;
@@ -417,7 +417,7 @@ async function runLiveStatusCheck(napcatClient, overrideConfig) {
             saveConfig(config, { strict: true });
             observation.sessionPrepared = true;
           }
-          var liveDelivery = await napcatClient.sendGroupMsg(room.groupId, liveMsg, {
+          var liveDelivery = await onebotClient.sendGroupMsg(room.groupId, liveMsg, {
             source: "live", room, eventId: ["live", uid, sessionKey],
             occurredAt: Math.min(sessionKey, liveObservedAt), expiresAt: liveDeadline
           });
@@ -444,7 +444,7 @@ async function runLiveStatusCheck(napcatClient, overrideConfig) {
       // ===== 下播检测：已开播已通知 -> 现在下播了，发送下播通知并重置 =====
       // 供粉丝动态板在周日直播结束时立即补发周报使用；不依赖下播通知是否开启。
       if (prevStatus.liveStatus === 1) liveEnded.push({ uid: uid, groupId: room.groupId, roomKey: notifyKey });
-      if (!offlineNotify || !room.groupId || !napcatClient || Date.now() >= offlineDeadline ||
+      if (!offlineNotify || !room.groupId || !onebotClient || Date.now() >= offlineDeadline ||
           liveDeliveryState(status, notifyKey, "offline", sessionKey)) {
         // 未开启下播通知（或无群可发）：下播时也重置状态，恢复开播监控
         liveNotified = false;
@@ -460,7 +460,7 @@ async function runLiveStatusCheck(napcatClient, overrideConfig) {
         }, atAllOffline);
 
         try {
-          var offlineDelivery = await napcatClient.sendGroupMsg(room.groupId, offlineMsg, {
+          var offlineDelivery = await onebotClient.sendGroupMsg(room.groupId, offlineMsg, {
             source: "offline", room, eventId: ["offline", uid, sessionKey],
             occurredAt: offlineObservedAt,
             expiresAt: offlineDeadline

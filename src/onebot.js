@@ -11,7 +11,7 @@ const _httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 3, maxFreeSoc
 // 最大响应体限制 256KB
 const MAX_RESPONSE_SIZE = 256 * 1024;
 
-// 请求速率限制：同一秒内最多 10 次请求（防止淹没 NapCat 服务）
+// 请求速率限制：同一秒内最多 10 次请求（防止淹没 OneBot 服务）
 var _reqTimes = [];
 const REQ_WINDOW_MS = 1000;
 const REQ_MAX = 10;
@@ -41,9 +41,9 @@ function sanitizeParams(obj) {
 }
 
 /**
- * NapCat OneBot 11 HTTP API 客户端
+ * OneBot 11 HTTP API 客户端
  */
-class NapCatClient {
+class OneBotClient {
   constructor(opts) {
     opts = opts || {};
     var rawUrl = (opts.baseUrl || "http://127.0.0.1:3000").replace(/\/+$/, "");
@@ -81,7 +81,7 @@ class NapCatClient {
       }
       // 请求速率限制
       if (!allowRequest()) {
-        reject(new QQSendError("QQ_TEMPORARY", "NapCat 请求过于频繁"));
+        reject(new QQSendError("QQ_TEMPORARY", "OneBot 请求过于频繁"));
         return;
       }
       // 深度清理 params 中的危险键
@@ -144,9 +144,9 @@ class NapCatClient {
     }
     var req = this._mod.request(options, function (res) {
       // 响应头已收到后断线，错误会出现在响应流上，不能只监听请求。
-      res.on("error", function () { reject(failed("NapCat 响应中断")); });
+      res.on("error", function () { reject(failed("OneBot 响应中断")); });
       res.on("close", function () {
-        if (!res.complete) reject(failed("NapCat 响应中断"));
+        if (!res.complete) reject(failed("OneBot 响应中断"));
       });
       var data = "";
       var receivedBytes = 0;
@@ -159,7 +159,7 @@ class NapCatClient {
         if (receivedBytes > MAX_RESPONSE_SIZE) {
           tooLarge = true;
           req.destroy();
-          reject(failed("NapCat 响应过大"));
+          reject(failed("OneBot 响应过大"));
           return;
         }
         data += chunk;
@@ -167,71 +167,71 @@ class NapCatClient {
       res.on("end", function () {
         if (tooLarge) return;
         if (sending && [401, 403].includes(res.statusCode)) {
-          reject(new QQSendError("QQ_ACCOUNT_REJECTED", "NapCat 拒绝账号发信，已停发"));
+          reject(new QQSendError("QQ_ACCOUNT_REJECTED", "OneBot 拒绝账号发信，已停发"));
           return;
         }
         if (sending && (res.statusCode < 200 || res.statusCode >= 300)) {
-          reject(failed("NapCat HTTP " + res.statusCode));
+          reject(failed("OneBot HTTP " + res.statusCode));
           return;
         }
         var trimmed = data.trim();
 
         // 检查是否为 HTML（连接到了错误的端口）
         if (trimmed.charAt(0) === "<") {
-          reject(failed("NapCat 连接异常"));
+          reject(failed("OneBot 连接异常"));
           return;
         }
 
         try {
           var json = JSON.parse(data);
           if (typeof json !== "object" || json === null) {
-            reject(failed("NapCat 响应格式异常"));
+            reject(failed("OneBot 响应格式异常"));
             return;
           }
           if (json.retcode !== undefined && json.retcode !== 0) {
-            // 保留 NapCat 返回的具体错误码与说明，便于定位（如 120=群不存在/机器人不在群）
+            // 保留 OneBot 返回的具体错误码与说明，便于定位（部分实现会以 120 表示目标群不可用）
             var wording = json.wording || json.msg || json.message || "";
             if (sending) {
               var accountRejected = /账号.{0,12}(限制|冻结|封禁)|风控|account.{0,20}(restrict|ban|suspend)/i.test(String(wording));
               var targetRejected = Number(json.retcode) === 120 || /权限|禁言|不在群|permission|forbidden/i.test(String(wording));
               reject(accountRejected ? new QQSendError("QQ_ACCOUNT_REJECTED", "QQ 账号发信受限，已停发")
                 : targetRejected ? new QQSendError("QQ_TARGET_REJECTED", "QQ 目标会话发信受限，已停止向该会话发信")
-                  : new QQSendError("QQ_REJECTED", "NapCat 拒绝这条 QQ 消息"));
+                  : new QQSendError("QQ_REJECTED", "OneBot 拒绝这条 QQ 消息"));
               return;
             }
-            reject(new Error("NapCat API 错误 retcode=" + json.retcode + (wording ? "：" + String(wording).slice(0, 200) : "")));
+            reject(new Error("OneBot API 错误 retcode=" + json.retcode + (wording ? "：" + String(wording).slice(0, 200) : "")));
             return;
           }
           if (res.statusCode < 200 || res.statusCode >= 300) {
-            reject(failed("NapCat HTTP " + res.statusCode));
+            reject(failed("OneBot HTTP " + res.statusCode));
             return;
           }
           if (sending && (json.retcode !== 0 || (json.status !== undefined && json.status !== "ok"))) {
-            reject(failed("NapCat 未确认发送"));
+            reject(failed("OneBot 未确认发送"));
             return;
           }
           resolve(json.data !== undefined ? json.data : json);
         } catch (e) {
-          reject(failed("NapCat 响应解析失败"));
+          reject(failed("OneBot 响应解析失败"));
         }
       });
     });
 
     req.on("error", function (error) {
       if (sending && ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"].includes(error.code)) {
-        reject(new QQSendError("QQ_TEMPORARY", "NapCat 尚未建立连接"));
+        reject(new QQSendError("QQ_TEMPORARY", "OneBot 尚未建立连接"));
       } else {
-        reject(failed("NapCat 连接失败"));
+        reject(failed("OneBot 连接失败"));
       }
     });
     req.on("timeout", function () {
       req.destroy();
-      reject(failed("NapCat 请求超时"));
+      reject(failed("OneBot 请求超时"));
     });
     if (sending) {
       var deadline = setTimeout(function () {
         req.destroy();
-        reject(failed("NapCat 请求超时"));
+        reject(failed("OneBot 请求超时"));
       }, 10000);
       req.once("close", function () { clearTimeout(deadline); });
     }
@@ -316,67 +316,10 @@ class NapCatClient {
   async ping() {
     try {
       var info = await this.getLoginInfo();
-      return { ok: true, data: info };
-    } catch (e) {
-      return { ok: false, error: "NapCat 连接异常" };
-    }
-  }
-
-  async checkRoot() {
-    var self = this;
-    return new Promise(function (resolve) {
-      if (!allowRequest()) {
-        resolve({ ok: false, error: "请求过于频繁" });
-        return;
-      }
-      var options = {
-        hostname: self._hostname,
-        port: self._defaultPort,
-        path: self._basePath + "/",
-        method: "GET",
-        headers: {},
-        timeout: 5000,
-        agent: self._agent
-      };
-      if (self._authHeader) options.headers["Authorization"] = self._authHeader;
-
-      var req = self._mod.request(options, function (res) {
-        var data = "";
-        // 显式按 UTF-8 解码：多字节字符跨 TCP 包边界时隐式 Buffer.toString 会截断；
-        // 并加上响应大小上限，与 _doRequest 的防护保持一致
-        res.setEncoding("utf8");
-        res.on("data", function (chunk) {
-          data += chunk;
-          if (data.length > 256 * 1024) req.destroy(new Error("响应过大"));
-        });
-        res.on("end", function () {
-          try {
-            var json = JSON.parse(data);
-            if (json.message && json.message.indexOf("NapCat") !== -1) {
-              resolve({ ok: true, isNapCat: true, message: json.message });
-            } else if (json.status === "ok" || json.retcode !== undefined) {
-              resolve({ ok: true, isNapCat: true, message: "OneBot HTTP Server 响应正常" });
-            } else {
-              resolve({ ok: false, error: "响应不是 NapCat OneBot HTTP Server" });
-            }
-          } catch (e) {
-            resolve({
-              ok: false,
-              error: "响应格式不正确"
-            });
-          }
-        });
-      });
-      req.on("error", function () {
-        resolve({ ok: false, error: "连接失败" });
-      });
-      req.on("timeout", function () {
-        req.destroy();
-        resolve({ ok: false, error: "连接超时" });
-      });
-      req.end();
-    });
+      if (info?.user_id) return { ok: true, data: info };
+    } catch (e) { /* Do not expose the upstream response to callers. */ }
+    return { ok: false, error: "OneBot 连接异常，或 QQ 账号尚未登录" };
   }
 }
 
-module.exports = { NapCatClient: NapCatClient };
+module.exports = { OneBotClient };

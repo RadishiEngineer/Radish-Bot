@@ -26,11 +26,11 @@ jobs:
           python -B scripts/build-release-pair.py --version "$version" --output releases/review
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: stream-robot-source
-          path: releases/review/stream-robot-source-*
+          name: radishbot-source
+          path: releases/review/radishbot-source-*
           if-no-files-found: error
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: stream-robot-docker
-          path: releases/review/stream-robot-docker-*
+          name: radishbot-docker
+          path: releases/review/radishbot-docker-*
           if-no-files-found: error

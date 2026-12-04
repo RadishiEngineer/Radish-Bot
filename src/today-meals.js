@@ -1,7 +1,7 @@
 "use strict";
 
 // “今日三餐”不使用第三方图库：图片由下方的像素绘图代码在内存中生成，
-// 并以 PNG Base64 交给 NapCat 发送。因此不会下载、缓存或再分发他人的作品。
+// 并以 PNG Base64 交给 OneBot 服务 发送。因此不会下载、缓存或再分发他人的作品。
 const zlib = require("zlib");
 
 const MEALS = {

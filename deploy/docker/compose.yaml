@@ -15,7 +15,7 @@ x-build: &build
 services:
   napcat:
     <<: *runtime
-    image: ${NAPCAT_RUNTIME_IMAGE:-stream-robot-napcat:local}
+    image: ${NAPCAT_RUNTIME_IMAGE:-radishbot-onebot:local}
     build: *build
     environment:
       TZ: ${TZ:-Asia/Shanghai}
@@ -31,7 +31,7 @@ services:
 
   stream-robot:
     <<: *runtime
-    image: ${STREAM_ROBOT_IMAGE:-stream-robot:local}
+    image: ${STREAM_ROBOT_IMAGE:-radishbot:local}
     build: *build
     depends_on:
       napcat:

@@ -477,7 +477,7 @@ async function resolveRoomUid(room) {
 /**
  * 创建 WebUI Express 应用
  */
-function createWebApp(napcatClient, opts) {
+function createWebApp(onebotClient, opts) {
   opts = opts || {};
   var guardMonitor = opts.guardMonitor || null;   // 上舰监控模块实例（可选）
   var liveReport = opts.liveReport || null;       // 直播报告模块实例（可选）
@@ -523,9 +523,9 @@ function createWebApp(napcatClient, opts) {
         req[authenticatedAdmin] = true;
         return next();
       }
-      res.setHeader("WWW-Authenticate", 'Basic realm="Stream Robot", charset="UTF-8"');
+      res.setHeader("WWW-Authenticate", 'Basic realm="RadishBot", charset="UTF-8"');
       res.setHeader("Cache-Control", "no-store");
-      res.status(401).send("Stream Robot 管理后台需要登录。");
+      res.status(401).send("RadishBot 管理后台需要登录。");
     });
   }
   app.use(function (req, res, next) {
@@ -605,7 +605,7 @@ function createWebApp(napcatClient, opts) {
     }
   }));
 
-  // ===== /onebot/event 事件上报端点（NapCat 通过 HTTP 上报事件到此，绕过 CSRF） =====
+  // ===== /onebot/event 事件上报端点（OneBot 通过 HTTP 上报事件到此，绕过 CSRF） =====
   function isAdminEvent(req, body) {
     if (!body || req[authenticatedEvent] !== true || !opts.adminCommands || body.post_type !== "message" ||
         body.message_type !== "group" || !parseAdminCommand(body.message)) return false;
@@ -697,8 +697,8 @@ function createWebApp(napcatClient, opts) {
     return out;
   }
 
-  var dynamicsMonitor = opts.dynamicsMonitor || createDynamicsMonitor(napcatClient, loadConfig);
-  var eventHandler = createEventHandler(napcatClient, loadConfig, dynamicsMonitor, saveConfig, opts.adminCommands);
+  var dynamicsMonitor = opts.dynamicsMonitor || createDynamicsMonitor(onebotClient, loadConfig);
+  var eventHandler = createEventHandler(onebotClient, loadConfig, dynamicsMonitor, saveConfig, opts.adminCommands);
 
   app.post("/onebot/event", function (req, res) {
     if (req[authenticatedEvent] !== true) {
@@ -719,7 +719,7 @@ function createWebApp(napcatClient, opts) {
     res.json({ status: "ok" });
   });
   app.get("/onebot/event", function (req, res) {
-    res.json({ status: "ok" }); // 供 NapCat 连通性测试
+    res.json({ status: "ok" }); // 供 OneBot 连通性测试
   });
 
   // ========== API 路由 ==========
@@ -733,7 +733,7 @@ function createWebApp(napcatClient, opts) {
       atAllLive: config.atAllLive,
       atAllOffline: config.atAllOffline,
       enabled: config.enabled,
-      qqSendControl: napcatClient?.qqOutbox?.status() || null,
+      qqSendControl: onebotClient?.qqOutbox?.status() || null,
       qqSendAdmin: req[authenticatedAdmin] === true,
       liveNotify: config.liveNotify !== false,
       offlineNotify: config.offlineNotify || false,
@@ -1469,30 +1469,22 @@ function createWebApp(napcatClient, opts) {
     }
   });
 
-  // ===== NapCat =====
-  apiRouter.get("/napcat/status", async function (req, res) {
-    if (!napcatClient) return res.json({ ok: false, error: "NapCat 客户端未初始化" });
+  // Keep the legacy API paths available to existing clients.
+  apiRouter.get(["/onebot/status", "/napcat/status"], async function (req, res) {
+    if (!onebotClient) return res.json({ ok: false, error: "OneBot 客户端未初始化" });
     try {
-      var rootCheck = await napcatClient.checkRoot();
-      if (!rootCheck.ok) {
-        // 返回通用错误消息，不暴露 rootCheck.error 的具体内容
-        return res.json({ ok: false, error: "NapCat 连接异常", diagnostic: "请检查 NapCat 服务配置。" });
-      }
-      var result = await napcatClient.ping();
-      if (result.ok) {
-        res.json({ ok: true, data: result.data });
-      } else {
-        res.json({ ok: false, error: "NapCat 连接异常" });
-      }
+      var result = await onebotClient.ping();
+      if (result.ok) return res.json({ ok: true, data: result.data });
+      res.json({ ok: false, error: result.error, diagnostic: "请检查 OneBot HTTP API 地址、访问令牌和 QQ 登录状态。" });
     } catch (e) {
       safeError(res, e);
     }
   });
 
-  apiRouter.get("/napcat/groups", async function (req, res) {
-    if (!napcatClient) return res.status(500).json({ ok: false, error: "NapCat 客户端未初始化" });
+  apiRouter.get(["/onebot/groups", "/napcat/groups"], async function (req, res) {
+    if (!onebotClient) return res.status(500).json({ ok: false, error: "OneBot 客户端未初始化" });
     try {
-      var groups = await napcatClient.getGroupList();
+      var groups = await onebotClient.getGroupList();
       res.json({ ok: true, groups: groups || [] });
     } catch (e) {
       safeError(res, e);
@@ -1620,8 +1612,8 @@ function createWebApp(napcatClient, opts) {
           (req.body.clearBlocks !== true || req.body.paused !== true))) {
         return res.status(400).json({ ok: false, error: "解除发信限制前须保持暂停" });
       }
-      if (!napcatClient?.qqOutbox) return res.status(503).json({ ok: false, error: "QQ 发信服务不可用" });
-      res.json({ ok: true, ...napcatClient.qqOutbox.setPaused(req.body.paused, req.body.clearBlocks) });
+      if (!onebotClient?.qqOutbox) return res.status(503).json({ ok: false, error: "QQ 发信服务不可用" });
+      res.json({ ok: true, ...onebotClient.qqOutbox.setPaused(req.body.paused, req.body.clearBlocks) });
     } catch (e) {
       safeError(res, e);
     }
@@ -1630,7 +1622,7 @@ function createWebApp(napcatClient, opts) {
   apiRouter.post("/check", requireAdmin, async function (req, res) {
     try {
       // 检查直播状态
-      var result = await checkLiveStatus(napcatClient);
+      var result = await checkLiveStatus(onebotClient);
       // 检查主播动态并转发未转发的新动态
       var dyn = await dynamicsMonitor.checkAndForward();
       res.json({
@@ -1671,9 +1663,9 @@ function createWebApp(napcatClient, opts) {
       if (!testGroups.has(String(groupId)) && !loadConfig().rooms.some(room => String(room.groupId) === String(groupId))) {
         return res.status(403).json({ ok: false, error: "该 QQ 群未配置为监听群或测试群" });
       }
-      if (!napcatClient) return res.status(500).json({ ok: false, error: "NapCat 客户端未初始化" });
-      var testMsg = [{ type: "text", data: { text: "【测试消息】哔哩哔哩开播提醒机器人已连接成功\n这是一条来自 Stream-Robot 的测试消息。" } }];
-      var delivery = await napcatClient.sendGroupMsg(groupId, testMsg,
+      if (!onebotClient) return res.status(500).json({ ok: false, error: "OneBot 客户端未初始化" });
+      var testMsg = [{ type: "text", data: { text: "【测试消息】哔哩哔哩开播提醒机器人已连接成功\n这是一条来自 RadishBot 的测试消息。" } }];
+      var delivery = await onebotClient.sendGroupMsg(groupId, testMsg,
         { source: "web-test", eventId: "web-test", dedupeMs: 60_000 });
       res.json({ ok: true, duplicate: delivery?.duplicate === true });
     } catch (e) {
@@ -1689,7 +1681,7 @@ function createWebApp(napcatClient, opts) {
       if (!isFinite(idx) || idx < 0 || Math.floor(idx) !== idx) {
         return res.status(400).json({ ok: false, error: "无效的对象序号" });
       }
-      if (!napcatClient) return res.status(500).json({ ok: false, error: "NapCat 客户端未初始化" });
+      if (!onebotClient) return res.status(500).json({ ok: false, error: "OneBot 客户端未初始化" });
       var config = loadConfig();
       if (idx >= config.rooms.length) return res.status(404).json({ ok: false, error: "监听对象不存在" });
       var room = config.rooms[idx];
@@ -1780,7 +1772,7 @@ function createWebApp(napcatClient, opts) {
       async function sendNotice(segments) {
         var result;
         try {
-          result = await napcatClient.sendGroupMsg(Number(room.groupId), segments, metadata);
+          result = await onebotClient.sendGroupMsg(Number(room.groupId), segments, metadata);
         } catch (error) {
           if (error?.code === "QQ_UNKNOWN") await saveNoticeOutcome("unknown");
           throw error;

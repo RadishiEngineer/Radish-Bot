@@ -577,7 +577,7 @@ document.getElementById("btn-save-moderation").addEventListener("click", async f
 // ===== 初始化 =====
 async function init() {
   await loadConfig();
-  await Promise.all([checkNapcatStatus(), refreshRoomStatuses()]);
+  await Promise.all([checkOneBotStatus(), refreshRoomStatuses()]);
 }
 
 var adminSettingsSnapshot;
@@ -591,8 +591,8 @@ function renderAdminCommandSettings(config) {
     adminRebootEnabled: config.adminRebootEnabled !== false
   };
   authStatus.textContent = config.adminEventAuthConfigured
-    ? "OneBot 回调要求签名。请在 NapCat HTTP 客户端使用相同的 token。"
-    : "OneBot 回调已停用。请设置 ONEBOT_EVENT_TOKEN，在 NapCat HTTP 客户端填写相同的 token，再重启 Bot。";
+    ? "OneBot 回调要求签名。请在 OneBot HTTP 事件上报端使用相同的 token。"
+    : "OneBot 回调已停用。请设置 ONEBOT_EVENT_TOKEN，在 OneBot HTTP 事件上报端填写相同的 token，再重启 Bot。";
 }
 
 function renderQQSendControl(config) {
@@ -821,26 +821,26 @@ function insertOfflineVar(varName) {
   textarea.setSelectionRange(start + varText.length, start + varText.length);
 }
 
-// ===== NapCat 连接状态 =====
-async function checkNapcatStatus() {
-  var badge = document.getElementById("napcat-status");
+// ===== OneBot 连接状态 =====
+async function checkOneBotStatus() {
+  var badge = document.getElementById("onebot-status");
   try {
-    var result = await api("/api/napcat/status");
+    var result = await api("/api/onebot/status");
     if (result.ok) {
       badge.className = "status-badge status-ok";
-      badge.querySelector(".status-text").textContent = "NapCat 已连接";
+      badge.querySelector(".status-text").textContent = "OneBot 已连接";
     } else {
       badge.className = "status-badge status-error";
-      badge.querySelector(".status-text").textContent = "NapCat 未连接";
+      badge.querySelector(".status-text").textContent = "OneBot 未连接";
       if (result.diagnostic) {
         showToast(result.diagnostic, "error");
       } else if (result.error) {
-        showToast("NapCat: " + result.error, "error");
+        showToast("OneBot: " + result.error, "error");
       }
     }
   } catch (e) {
     badge.className = "status-badge status-error";
-    badge.querySelector(".status-text").textContent = "NapCat 未连接";
+    badge.querySelector(".status-text").textContent = "OneBot 未连接";
   }
 }
 

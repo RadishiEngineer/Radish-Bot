@@ -1,6 +1,6 @@
 # QQ 管理员模式
 
-1. 源码部署时生成至少 16 个字符的随机令牌，例如执行 `python -c "import secrets; print(secrets.token_urlsafe(32))"`。把同一个值填入 Bot 的 `.env` 中的 `ONEBOT_EVENT_TOKEN` 和 NapCat **HTTP 客户端**的 `token`。消息格式选择数组。上报地址使用 Bot 本机的回调端口，设置 `ONEBOT_EVENT_PORT=3002` 时为 `http://127.0.0.1:3002/onebot/event`。保存后重启 Bot。全部 QQ 事件都经过签名验证。Docker Compose 自动配置密钥和内部回调端口。
+1. 源码部署时生成至少 16 个字符的随机令牌，例如执行 `python -c "import secrets; print(secrets.token_urlsafe(32))"`。把同一个值填入 Bot 的 `.env` 中的 `ONEBOT_EVENT_TOKEN` 和 OneBot 11 **HTTP POST 事件上报**的签名密钥。消息格式选择数组。上报地址使用 Bot 本机的回调端口，设置 `ONEBOT_EVENT_PORT=3002` 时为 `http://127.0.0.1:3002/onebot/event`。保存后重启 Bot。全部 QQ 事件都经过签名验证。Docker Compose 自动配置密钥和内部回调端口。
 2. 在 WebUI 的「监听对象 → 设置 → 管理员模式」开启模式，填写至少一个管理员 QQ 号。账号用逗号或换行分隔，最多 20 个。加入名单即允许该账号从本群查询整个 Bot 的日志和请求重启。旧配置若有多个监听对象使用同一个群号，请先为它们设置独立的群号。
 3. 在对应的 QQ 群用名单中的账号 @ 机器人，然后发送指令，例如 `@机器人 /help`。
 
@@ -26,4 +26,4 @@
 
 使用 `npm start` 时，启动器会在原 Bot 退出后启动替换进程，原终端仍可用 `Ctrl+C` 停止 Bot。Python 更新管理器和 Docker Compose 也会自动拉起 Bot。直接运行 `node src/index.js` 时，Windows 上的替换进程会独立运行。短时间内重复送达的重启请求会被合并。
 
-Bot 对原始请求体校验 NapCat HTTP 客户端提供的 `X-Signature`。签名格式见 [NapCat HTTP 客户端源码](https://github.com/NapNeko/NapCatQQ/blob/main/packages/napcat-onebot/network/http-client.ts)。
+RadishBot 使用原始请求体计算 HMAC-SHA1，校验事件上报的 `X-Signature: sha1=<十六进制摘要>`。 [OneBot 11 HTTP 上报规范](https://github.com/botuniverse/onebot-11/blob/master/communication/http-post.md)

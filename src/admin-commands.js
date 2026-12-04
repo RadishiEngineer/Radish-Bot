@@ -50,7 +50,7 @@ function formatStatus(config, room, uptime, checkInterval) {
   const roomName = room.name || (room.uid ? "UID " + room.uid : "房间 " + room.roomId);
   const dynamicState = key => enabled(key) && !config.dynamicCookie ? "等待 B 站登录或 Cookie" : state(enabled(key));
   return [
-    "Stream Robot v" + version + " 运行中 · 已运行 " + minutes + " 分 " + Math.floor(uptime % 60) + " 秒",
+    "RadishBot v" + version + " 运行中 · 已运行 " + minutes + " 分 " + Math.floor(uptime % 60) + " 秒",
     "监听对象 " + roomName + (room.roomId ? "（直播间 " + room.roomId + "）" : ""),
     "直播轮询 " + (config.enabled === false ? "暂停" : "开启，每 " + checkInterval / 1000 + " 秒") + " · " + liveDetail,
     "开播提醒 " + state(enabled("liveNotify")) + " · 下播提醒 " + state(enabled("offlineNotify")),
@@ -69,7 +69,7 @@ function isRoomAdmin(room, sender) {
     (parseAnchorQQs(room.settings.adminQQs) || []).includes(sender);
 }
 
-function createAdminCommands({ napcatClient, log, reboot, getConfig, now = Date.now, uptime = process.uptime,
+function createAdminCommands({ onebotClient, log, reboot, getConfig, now = Date.now, uptime = process.uptime,
   getCheckInterval = config => config.checkInterval || 30000 }) {
   let rebootPending = false;
   const seen = new Map();
@@ -114,7 +114,7 @@ function createAdminCommands({ napcatClient, log, reboot, getConfig, now = Date.
   async function execute(groupId, sender, command, config, room, selfId, id, occurredAt) {
     const expiresAt = occurredAt + MAX_EVENT_AGE_SEC * 1000;
     let replyAttempts = 0;
-    const reply = text => napcatClient.sendGroupMsg(groupId, textMessage(text), {
+    const reply = text => onebotClient.sendGroupMsg(groupId, textMessage(text), {
       source: "admin-reply", eventId: ["admin-reply", id, replyAttempts++], occurredAt, expiresAt, dedupeMs: 300_000
     });
     try {
@@ -129,7 +129,7 @@ function createAdminCommands({ napcatClient, log, reboot, getConfig, now = Date.
           if (!request) return await reply("Bot 最近已收到重启请求，请稍候再试。");
           await reply("已接受重启请求。当前任务保存完成后，Bot 即将重新启动。").catch(() => {});
           const started = await request(async () => {
-            const login = await napcatClient.getLoginInfo().catch(() => null);
+            const login = await onebotClient.getLoginInfo().catch(() => null);
             const latest = getConfig();
             const targets = latest?.rooms?.filter(item => String(item.groupId) === String(groupId)) || [];
             return !!latest && qqId(login?.user_id) === selfId && latest.adminCommandsEnabled !== false &&
@@ -154,7 +154,7 @@ function createAdminCommands({ napcatClient, log, reboot, getConfig, now = Date.
         return await reply("Bot 日志暂时无法读取，请检查本机日志目录。");
       }
       try {
-        const result = await napcatClient.sendPrivateMsg(sender, textMessage(contents), {
+        const result = await onebotClient.sendPrivateMsg(sender, textMessage(contents), {
           source: "admin-logs", groupId, eventId: ["admin-logs", groupId, command.name, command.page],
           occurredAt, expiresAt, dedupeMs: 60_000
         });

@@ -25,7 +25,7 @@ var DYNAMIC_WINDOW_MS = 24 * 60 * 60 * 1000;
 // 再转发"发布了直播动态"会对同一事件重复打扰（需求：动态转发不转发直播动态）。
 var LIVE_DYNAMIC_TYPES = { "DYNAMIC_TYPE_LIVE": 1, "DYNAMIC_TYPE_LIVE_RCMD": 1 };
 
-function createDynamicsMonitor(napcatClient, getConfig) {
+function createDynamicsMonitor(onebotClient, getConfig) {
   let runningCheck;
   function buildDynamicMessage(room, dyn, config) {
     var opts = getForwardOpts(room, config);
@@ -49,7 +49,7 @@ function createDynamicsMonitor(napcatClient, getConfig) {
   function sendDynamic(room, dyn, segments, uid, requestedAt) {
     var now = Date.now();
     var publishedAt = Number(dyn.ts) * 1000 || 0;
-    return napcatClient.sendGroupMsg(room.groupId, segments, {
+    return onebotClient.sendGroupMsg(room.groupId, segments, {
       source: requestedAt ? "web-dynamic" : "dynamic",
       eventId: ["dynamic", String(uid), String(dyn.id)],
       room,
@@ -280,7 +280,7 @@ function createDynamicsMonitor(napcatClient, getConfig) {
           // ===== 去重：已转发动态 id 集合 =====
           var forwardedSet = getForwardedSet(records, uidStr);
           var nowMs = Date.now();
-          var resumeAfter = napcatClient?.qqOutbox?.control().resumeAfter || 0;
+          var resumeAfter = onebotClient?.qqOutbox?.control().resumeAfter || 0;
           var fresh = [];
           for (var di = 0; di < dynamics.length; di++) {
             var did = String(dynamics[di].id);
@@ -300,7 +300,7 @@ function createDynamicsMonitor(napcatClient, getConfig) {
             var targetsForItem = dynamics[di].type === "DYNAMIC_TYPE_AV" ? videoTargets : dynTargets;
             var remaining = targetsForItem.filter(room =>
               !hasManualMarker(manualMap, uidStr, did, room.groupId) &&
-              !napcatClient?.qqOutbox?.hasDelivery("group:" + room.groupId, ["dynamic", uidStr, did]))
+              !onebotClient?.qqOutbox?.hasDelivery("group:" + room.groupId, ["dynamic", uidStr, did]))
               .map(room => ({ room, segments: buildDynamicMessage(room, dynamics[di], config) }))
               .filter(target => target.segments);
             if (remaining.length) fresh.push({ dynamic: dynamics[di], targets: remaining });

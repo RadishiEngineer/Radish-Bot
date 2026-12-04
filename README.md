@@ -1,495 +1,146 @@
-# Stream-Robot -- 哔哩哔哩直播间开播提醒机器人
+# RadishBot
 
-基于 [NapCat](https://napneko.github.io/guide/napcat) 框架（OneBot 11 协议）的哔哩哔哩直播间开播提醒机器人，自带 WebUI 管理界面。
+RadishBot 是一个通过 OneBot 11 协议框架接入 QQ 的哔哩哔哩直播提醒与群管理机器人。它按主播 UID 或直播间房间号监控直播状态，并把开播、下播、动态、上舰和直播报告发送到指定 QQ 群。监听对象、消息模板和功能开关可在 WebUI 中管理。
 
-机器人会定期轮询 B站直播间状态，当检测到主播开播时，自动向指定的 QQ 群发送开播提醒消息。所有配置均可通过 WebUI 可视化管理，无需修改代码。
+## 启动前准备
 
-**部署与更新**：需要在线更新时，使用外部 `python3 scripts/update-manager.py /你的/bot目录` 托管 Bot，并设置独立的管理员更新凭据。普通 `npm start` 不提供更新托管，更新请求会被拒绝。源码发布只能使用白名单打包脚本，避免泄露数据库和备份。首次升级、回滚、数据保护与 Docker 镜像流程见 [安全更新说明](docs/update-safety.md)。
+- 源码部署需要 Node.js 22～24，建议使用 Node.js 24 LTS 和随附的 npm。更新管理器、发布打包和可选的本地 OCR 需要 Python 3.10～3.13。 [Node.js 下载](https://nodejs.org/en/download)
+- 从有权限访问的远端克隆源码，或解压 `radishbot-source-<版本>.zip`。后续命令在包含 `package.json` 的目录执行。
 
-**仓库与发布包**：当前内容面向服务器部署。自动化回归测试、Windows ASR 原型、编辑器配置与空白 Apache 配置已移至本地归档；源码包和 Docker 包同样排除这些内容。GitHub Actions 只构建两类发布包与校验清单，无需真实 Bot 凭据。文件用途和保留范围见 [仓库文件说明](docs/repository-layout.md)。
+  ```bash
+  git clone https://github.com/RadishiEngineer/Stream-Bot-Private.git RadishBot
+  cd RadishBot
+  ```
 
----
+- 准备支持 OneBot 11 HTTP API 的协议框架，启动后登录用于发通知的 QQ 账号，并把该账号加入目标群。选择与 QQ 接入环境兼容的部署位置。源码部署建议将 OneBot 服务和 RadishBot 放在同一主机。
 
-## 功能特性
+## 配置 OneBot 11
 
-- **开播自动提醒**：按主播 UID 轮询 B站直播状态，主播开播时自动向 QQ 群发送通知
-- **上舰监控**（集成 [bili-guard-monitor](https://github.com/)）：实时连接 B站弹幕服务器，当有观众开通 / 续费**舰长 / 提督 / 总督**时，按模板向对应 QQ 群发送提示；全局与每个监听对象均可单独开关，提示文案支持 `{username}` `{anchor}` `{room}` `{guard}` `{guard_short}` 占位符
-- **直播报告**（集成 [StarBot](https://github.com/Starlwr/StarBot) 直播报告生成器）：下播后自动生成整场直播数据报告图片（直播时长、粉丝/大航海变动、弹幕/礼物/盲盒/SC 统计、五类排行榜、大航海观众列表、互动曲线图、弹幕词云），并发送到对应 QQ 群；全局与每个监听对象均可单独开关，每个对象还可独立选择报告图片的展示内容，未覆盖时沿用全局选项
-- **WebUI 管理**：可视化配置主播 UID、QQ 群号，无需修改代码
-- **监听信息编辑**：在监听列表打开对象的“•••”更多菜单，选择“编辑信息”，修改主播 UID、直播间房间号、QQ 群号或备注。只修改 UID 或房间号时会自动补全对应信息，同时填写两项会核对是否属于同一主播；QQ 群号保持唯一，个性化设置与独立 API 配置保留。保存后按新信息监听并同步弹幕连接。
-- **每对象独立设置**：全局设置作为默认值，每个监听对象（主播UID）可单独覆盖 @全体、下播通知、动态转发、AI托管、消息模板等全部选项
-- **UID 可重复添加**：同一主播可添加多个监听对象（发到不同 QQ 群），仅校验 QQ 群号唯一
-- **自定义消息模板**：支持自定义开播/下播提醒消息内容，使用占位符插入标题、地址、封面、时长等
-- **下播通知**：主播下播时自动发送下播通知（含直播时长）
-- **动态转发**：自动转发监听主播 24 小时内发布的 B站新动态（需配置 B站 Cookie），支持手动转发最新动态
-- **B站登录与自动续期**：支持 Web 扫码登录及手动导入 Cookie + ac_time_value，共用按需续期、账号状态检查和失效提示；保存新凭证后同步弹幕认证。旧 Cookie 配置保留。见 [登录管理说明](docs/bilibili-login.md)。
-- **AI托管**：默认响应 @ 或引用机器人。戳一戳和主播免 @ 回复可以按群启用。
-- **直播间 AI 回复**：使用已登录的 B站账号参与弹幕闲聊，默认自由闲聊，无需 @ 或触发词；结合近期多人聊天、较早摘录和个人连续对话自然接话，记住已发送回复并抑制重复，也可选择沉默。支持独立模型、可选聊天风格、分房间上下文设置与冷却，默认关闭。见 [直播间 AI 回复说明](docs/danmu-ai.md)。
-- **自动群管理**：普通群消息文字或图片识别结果命中屏蔽词库后，自动撤回整条消息并 @ 发送者警告；服务器本地 OCR 优先识别，结果为空、低置信度或失败时使用该群 AI 托管配置的视觉模型和固定提示词兜底。支持全局与分群开关、词库、文案及警告冷却，独立于 AI 托管聊天。默认关闭，需管理员权限。详见 [群管理说明](docs/group-moderation.md) 与 [本地 OCR 安装](docs/local-ocr.md)。
-- **QQ 管理员模式**：在监听对象的个性化设置中指定管理员 QQ。管理员可在本群 @ Bot 查询状态、领取近 24 小时日志或重启 Bot。配置和指令见 [QQ 管理员模式](docs/admin-commands.md)。
-- **AI 多轮对话与主播识别**：支持引用原文、最近 6 轮问答与按群/成员隔离的 20 分钟短期记忆；主播身份只按可信平台发送者 QQ 匹配，可启用主播免 @ 回复。配置说明与身份提示词见 [AI 托管说明](docs/ai-hosting.md)。
-- **每对象独立 AI API**：进入监听对象的“设置 → AI 托管”，将“AI API 配置方式”切换为“使用该对象的独立 API”，单独设置服务商、模型、Base URL 和 API Key，或 Cloudflare Account ID / Token。保存后仅对该对象的通知群生效；未配置的对象跟随全局大模型配置。密钥留空保留已存值，可勾选清除；切回跟随全局并保存会移除独立 API 配置。远程服务需使用 HTTPS，本机服务支持 HTTP。
-- **今日三餐**：在已配置的通知群中 @ 机器人发送“今日早餐”“今日午餐”“今日晚餐”或“今日夜宵”，随机获得符合该餐次的推荐和同款原创配图；不依赖大模型或第三方图片素材。开关、冷却时间、回复模板和本地预设菜单均可全局设置或按监听对象单独覆盖；模板支持 `{{mealType}}` 和 `{{mealName}}`。WebUI 支持一键从内置近三个月公开来源抓取餐品，并按四个餐次去重合并到本地菜单。
-- **今日饮品**：在已配置的通知群中 @ 机器人发送“今日饮品”“今日喝什么”或“今日喝啥”，随机获得中国大陆饮品品牌的推荐和原创配图。开关、冷却时间、回复模板及本地菜单均可全局设置或按监听对象覆盖；模板支持 `{{drinkName}}`。WebUI 可一键从内置大陆品牌官网白名单刷新当前在售饮品，识别结果会合并入本地菜单。
-- **涨粉香槟**：按监听对象采样公开粉丝数；每新增设定数量、或跨越 1000、2000、1.1w（填 `11000`）等自定义阶段时发送庆祝消息。开关、增量、阶段与两类模板均支持全局默认和对象覆盖。
-- **粉丝动态板**：每周日汇报过去一周的粉丝变化；当天有直播则等下播后发送，无直播则 22:00 发送。正向与负向变化可使用不同话语模板，直播跨过午夜会在下播后补发。
-- **多对象监听**：支持同时监听多个主播，每个对象可指定不同的 QQ 群
-- **实时状态查看**：WebUI 展示每个监听对象的当前直播状态和封面
-- **消息预览**：在 WebUI 中预览开播/下播/最新动态，以及单个对象的涨粉香槟、阶段庆祝和粉丝动态板消息格式
-- **手动发送**：支持点击按钮立即发送开播/下播/最新动态到群
-- **手动检查**：支持手动触发一次状态检查
-- **测试发送**：Bot 后台管理员可向监听群或明确允许的测试群发送测试消息。
+1. 在 OneBot 协议框架中启用 **HTTP API**，同机部署时可监听 `127.0.0.1:3000`。设置至少 16 个字符的访问令牌 `access_token`，并将 API 基础地址和相同令牌分别填入 RadishBot 的 `ONEBOT_HTTP_URL`、`ONEBOT_ACCESS_TOKEN`。RadishBot 通过 Bearer 鉴权调用 `get_login_info`、`get_group_list` 和 `send_group_msg` 等接口。 [OneBot 11 HTTP API](https://github.com/botuniverse/onebot-11/blob/master/communication/http.md)
+2. 如需 AI 托管、自动群管理或 QQ 管理员指令，再启用 **HTTP POST 事件上报**，消息格式选择数组。默认上报地址为 `http://127.0.0.1:3001/onebot/event`。如果设置 `ONEBOT_EVENT_PORT=3002`，则改为 `http://127.0.0.1:3002/onebot/event`。设置另一个至少 16 个字符的签名密钥，并将相同值填入 `ONEBOT_EVENT_TOKEN`。RadishBot 验证原始 JSON 请求体的 `X-Signature`，格式为 `sha1=<HMAC-SHA1 十六进制摘要>`。 [OneBot 11 HTTP 上报](https://github.com/botuniverse/onebot-11/blob/master/communication/http-post.md)
 
----
-
-## 开播提醒消息格式
-
-默认消息格式如下（可在 WebUI 中自定义）：
-
-```
-啵啵啵啵啵~
-（直播间标题）
-直播间地址：https://live.bilibili.com/（房间号）
-（直播间封面图片）
-```
-
-如果开启了 @全体成员，消息开头会添加 @全体成员 标记。
-
----
-
-## 启动前的准备工作（详细步骤）
-
-启动机器人需要完成以下三个阶段的配置。请严格按照顺序操作。
-
-### 第一阶段：安装 NapCat 并登录 QQ 机器人
-
-NapCat 是一个基于 QQNT 的 OneBot 11 协议实现框架，本机器人依赖它来发送 QQ 群消息。NapCat 需要单独安装，仓库和 Bot 源码包不提供 NapCat 安装脚本或安装包。
-
-1. 前往 [NapCat 官方文档](https://napneko.github.io/guide/napcat)，按你的操作系统选择安装方式
-2. 启动 NapCat，扫描二维码登录你的 QQ 机器人账号
-3. 确认 NapCat WebUI 可以正常访问（默认地址通常是 http://127.0.0.1:6099 或 http://127.0.0.1:8100，具体看你的配置）
-
-### 第二阶段：在 NapCat 中添加 HTTP 服务器适配器
-
-这是最关键的一步。NapCat 有多种网络适配器，本机器人需要的是 **HTTP 服务器**（HTTP Server）适配器，用于接收本机器人发出的 API 请求。
-
-**通过 NapCat WebUI 配置：**
-
-1. 打开 NapCat WebUI（在浏览器中访问 NapCat 的 WebUI 地址）
-2. 进入「网络配置」页面
-3. 点击「添加」，选择 **「HTTP 服务器」** 适配器
-4. 按以下参数配置：
-
-   | 参数 | 建议值 | 说明 |
-   |------|--------|------|
-   | name | http-server | 适配器名称 |
-   | enable | true（启用） | 必须启用 |
-   | port | 3000 | 监听端口，记住这个数字 |
-   | host | 127.0.0.1 | 仅本机访问；不要改为 `0.0.0.0` |
-   | enableCors | false | 本机器人不需要跨域访问 |
-   | enableWebsocket | false | 不需要 |
-   | messagePostFormat | array | 消息格式为数组（OneBot 11 标准） |
-   | token | 至少 16 个字符的随机值 | 必填；同时写入 `.env` 的 `NAPCAT_TOKEN` |
-   | debug | false | 关闭调试 |
-
-5. 保存配置
-
-**通过配置文件配置（手动编辑）：**
-
-如果你直接编辑 NapCat 的配置文件，找到 NapCat 安装目录下的配置文件：
-
-```
-NapCat.Shell/config/onebot11_<你的QQ号>.json
-```
-
-在 `network.httpServers` 数组中添加以下内容：
-
-```json
-{
-  "network": {
-    "httpServers": [
-      {
-        "name": "http-server",
-        "enable": true,
-        "port": 3000,
-        "host": "127.0.0.1",
-        "enableCors": false,
-        "enableWebsocket": false,
-        "messagePostFormat": "array",
-        "token": "请替换为至少16个字符的随机值",
-        "debug": false
-      }
-    ]
-  }
-}
-```
-
-修改后需要**重启 NapCat** 使配置生效。
-
-**重要提醒：区分两个端口**
-
-NapCat 有两个不同的端口，不要混淆：
-
-| 端口类型 | 作用 | 本机器人用哪个 |
- |----------|------|----------------|
-| **WebUI 端口**（如 6099、8100） | NapCat 管理界面，返回 HTML 页面 | 不用 |
-| **OneBot HTTP 服务器端口**（如 3000） | OneBot API 端点，返回 JSON 数据 | 用这个 |
-
-### 第三阶段：配置并启动本机器人
-
-#### 步骤 1：安装 Node.js
-
-本版本为 **1.2.1**，支持 **Node.js 22.x～24.x**（`engines.node: >=22 <25`），建议使用 24.x。更新管理器和可选本地 OCR 使用 **Python 3.10～3.13**。 [Node.js 官网](https://nodejs.org/)
-
-在终端中验证：
+每个访问令牌、签名密钥和后台口令均可分别用以下命令生成一次：
 
 ```bash
-node --version    # 应输出 v22.x.x、v23.x.x 或 v24.x.x
-python3 --version # 更新管理器 / 本地 OCR：3.10～3.13；Windows 使用 python
+node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
 ```
 
-#### 步骤 2：安装项目依赖
+## Windows、Linux 和 macOS 启动
 
-在项目根目录下执行：
+以下流程适用于源码或源码发布包。已有 `.env` 会在复制步骤保留。安装依赖时请在目标系统运行 `npm ci`，让 npm 安装匹配当前系统和 CPU 架构的原生模块。
+
+### Windows（PowerShell）
+
+安装 Node.js 后重新打开 PowerShell，进入项目目录并执行：
+
+```powershell
+node --version
+npm.cmd ci
+if (-not (Test-Path -LiteralPath .env)) { Copy-Item -LiteralPath .env.example -Destination .env }
+notepad.exe .env
+```
+
+按照[配置表](#配置项)保存文件，启动 OneBot 服务并确认 QQ 已登录，然后执行：
+
+```powershell
+npm.cmd start
+```
+
+### Linux（Bash）
+
+在终端进入项目目录，确认已安装项目支持的 Node.js 版本，然后执行：
 
 ```bash
-cd Stream-Robot
+node --version
 npm ci
+[ -e .env ] || cp .env.example .env
+${EDITOR:-vi} .env
 ```
 
-如果遇到 npm 缓存权限问题（EPERM 错误），可以指定本地缓存目录：
-
-```bash
-npm ci --cache ./.npm-cache
-```
-
-#### 步骤 3：配置 .env 文件
-
-项目根目录下有一个 `.env` 文件（如果没有，从 `.env.example` 复制一份）。**这是唯一需要修改的配置文件。** 用文本编辑器打开它：
-
-```bash
-cp .env.example .env    # 仅当 .env 不存在时执行
-```
-
-`.env` 文件内容及各项说明：
-
-```env
-# ===== WebUI 配置 =====
-# WebUI 监听端口
-# 本机器人的管理界面端口，用浏览器访问这个端口来配置直播间
-WEB_PORT=3001
-
-# WebUI 监听地址，默认仅允许本机访问
-WEB_HOST=127.0.0.1
-
-# WebUI/API 登录权限由生产站点统一校验，无需配置 WEBUI_TOKEN。
-# WebUI 仅允许绑定到回环地址；远程访问通过受控的 HTTPS 反向代理。
-
-# 所有 QQ 事件上报均使用独立的 NapCat HTTP 客户端签名密钥。
-ONEBOT_EVENT_TOKEN=
-# Bot 后台登录口令，至少 24 个随机字符。用户名为 admin。
-STREAM_ROBOT_WEBUI_PASSWORD=
-
-# ===== NapCat OneBot 配置 =====
-# NapCat OneBot HTTP 服务器地址
-# 重要：这里填的是第二阶段中配置的 HTTP 服务器端口，不是 NapCat WebUI 端口
-# 格式：http://<NapCat所在IP>:<HTTP服务器端口>
-# 如果 NapCat 和本机器人在同一台电脑上，IP 填 127.0.0.1
-NAPCAT_HTTP_URL=http://127.0.0.1:3000
-
-# 必填：NapCat HTTP 服务器适配器的 access_token（至少 16 个字符）
-# 必须与该适配器的 token 完全一致。
-NAPCAT_TOKEN=
-
-# ===== 轮询配置 =====
-# 检查直播状态的间隔（毫秒），默认 30 秒；WebUI 保存的值优先
-# 建议不低于 30000（30秒），避免被 B站 API 限流
-CHECK_INTERVAL=30000
-```
-
-**需要修改的关键项：**
-
-| 配置项 | 需要修改吗 | 说明 |
-|--------|-----------|------|
-| `WEB_PORT` | 通常不用改 | 本机器人 WebUI 端口，默认 3001 |
-| `WEB_HOST` | 通常不用改 | 仅支持回环地址；远程管理请使用 HTTPS 反向代理 |
-| `WEBUI_TOKEN` | 无需配置 | 已移除独立 WebUI token 验证；原有值会被忽略，登录权限由生产站点统一校验 |
-| `NAPCAT_HTTP_URL` | **必须确认** | 必须指向 NapCat 的 HTTP 服务器端口（如 3000），不是 WebUI 端口 |
-| `NAPCAT_TOKEN` | **必须** | 至少 16 个字符；与 NapCat HTTP 服务器适配器的 token 一致 |
-| `ONEBOT_EVENT_TOKEN` | 接收 OneBot 事件需要 | 至少 16 个字符，与 NapCat HTTP 客户端的 token 一致 |
-| `ONEBOT_EVENT_PORT` | 可选 | 独立回调端口，例如 3002，只提供 `/onebot/event` |
-| `STREAM_ROBOT_WEBUI_PASSWORD` | QQ 发信管理需要 | 至少 24 个随机字符，Bot 后台用户名为 `admin` |
-| `CHECK_INTERVAL` | 通常不用改 | 轮询间隔（毫秒）；WebUI 保存的值优先，默认 30 秒 |
-
-
-#### 步骤 4：启动机器人
-
-确保 NapCat 已启动且 HTTP 服务器适配器已启用，然后在项目根目录执行：
+按照[配置表](#配置项)保存文件，启动 OneBot 服务并确认 QQ 已登录，然后执行：
 
 ```bash
 npm start
 ```
 
-或者直接运行：
+源码服务器需要在线更新时，可用 `python3 scripts/update-manager.py .` 托管 RadishBot。凭据、备份和回滚流程见 [安全更新与源码发布](docs/update-safety.md)。
 
-```bash
-node scripts/start-bot.js
+### macOS（终端）
+
+根据 Mac 的 CPU 架构安装 Node.js，Apple 芯片使用 arm64，Intel 芯片使用 x64。进入项目目录并执行：
+
+```zsh
+node --version
+node -p 'process.arch'
+npm ci
+[ -e .env ] || cp .env.example .env
+open -t .env
 ```
 
-启动后控制台会显示类似以下信息：
+按照[配置表](#配置项)保存纯文本文件，启动 OneBot 服务并确认 QQ 已登录，然后执行：
 
-```
-========================================
-  Stream-Robot 哔哩哔哩开播提醒机器人
-  基于 NapCat (OneBot 11) 框架
-========================================
-NapCat HTTP: http://127.0.0.1:3000
-WebUI 端口:  3001
-轮询间隔:    60秒
-========================================
-
-直播状态轮询已启动（每 60 秒检查一次）
-WebUI 已启动: http://127.0.0.1:3001
-NapCat OneBot HTTP Server 检测正常: NapCat4 Is Running
-NapCat 连接正常，机器人QQ: 123456789
+```zsh
+npm start
 ```
 
-如果看到「NapCat 连接正常」，说明一切就绪。
-
-如果看到「NapCat 连接失败」，请返回第二阶段检查 HTTP 服务器适配器配置。
-
-#### 步骤 5：在 WebUI 中配置直播间
-
-1. 打开浏览器，访问 http://127.0.0.1:3001
-2. 确认右上角状态徽章显示「NapCat 已连接」（绿色）
-3. 在「添加监听对象」区域输入以下信息：
-   - **主播UID 或直播间房间号**：二选一必填。UID 如 `6129393`，可在主播空间主页 URL 中获取：space.bilibili.com/<UID>；房间号为直播间地址末尾的数字。系统会自动补全另一项，并在两项都填写时验证它们是否属于同一主播。
-   - **QQ群号**：接收开播提醒的 QQ 群号（必填，一个群只能对应一个监听对象）
-   - **备注名称**：方便识别的名称（留空自动获取主播名），可选
-4. 点击「添加」按钮
-5. 每个监听对象行内提供：
-   - 通知类型选择（开播通知 / 下播通知 / 最新动态）+ **发送**：立即发送对应消息到群
-   - **预览**：查看消息渲染效果（不发送）
-   - **设置**：打开该对象的个性化设置面板，可单独覆盖 @全体成员、下播通知、动态转发、AI托管、消息模板等（勾选「跟随全局」则使用全局默认值）
-   - **测试**：向群发送一条测试消息（验证连接）
-6. 全局设置区的选项均为「默认值」，可在每个监听对象中单独覆盖；「立即检查」「刷新状态」按钮可手动触发检查与刷新
-
-#### 步骤 6：自定义消息模板（可选）
-
-在 WebUI 的「自定义消息模板」区域，可以编辑开播提醒的消息内容。支持以下占位符：
-
-| 占位符 | 说明 |
-|--------|------|
-| `{{title}}` | 直播间标题 |
-| `{{url}}` | 直播间完整地址（如 https://live.bilibili.com/12345） |
-| `{{roomId}}` | 直播间房间号 |
-| `{{name}}` / `{{roomName}}` | 主播在 B站的名字；备注仅用于后台识别，不用于通知 |
-| `{{cover:image}}` | 插入直播封面图片（特殊标记，在该位置插入图片） |
-
-操作方式：
-- 在文本框中编辑模板内容，换行直接按回车
-- 点击占位符标签可快速插入对应变量到光标位置
-- 点击「保存模板」保存当前编辑的模板
-- 点击「恢复默认」还原为默认模板
-- 点击「预览效果」查看消息渲染效果（需先添加房间并选择预览房间）
-
----
-
-## 需要修改的文件清单
-
-整个启动流程中，**只需要修改一个文件**：
-
-| 文件 | 位置 | 是否需要修改 | 说明 |
-|------|------|-------------|------|
-| `.env` | 项目根目录 | **是** | 配置 NapCat 连接地址、WebUI 端口等 |
-| `data/config.json` | data 目录 | 否 | 运行时自动生成，通过 WebUI 修改 |
-| `NapCat.Shell/config/onebot11_<QQ号>.json` | NapCat 目录 | 是（NapCat 侧） | 添加 HTTP 服务器适配器 |
-
-其他所有文件（src 目录下的代码、public 目录下的前端文件）均**不需要修改**。
-
----
-
-## 项目结构
-
-```
-Stream-Robot/
-+-- src/
-|   +-- index.js            主入口，启动 WebUI、轮询与弹幕连接
-|   +-- config.js           配置管理（持久化到 data/config.json，含内存缓存）
-|   +-- bilibili.js         哔哩哔哩直播状态 API 调用（复用 HTTP 连接池）
-|   +-- napcat.js           NapCat OneBot 11 HTTP API 客户端（复用 HTTP 连接池）
-|   +-- notifier.js         开播状态检测 + 消息构建/发送（预编译正则）
-|   +-- followers.js        粉丝数采样、涨粉香槟与每周粉丝动态板
-|   +-- dynamics.js         主播动态转发（按 UID 去重 + 24小时过滤）
-|   +-- events.js           AI托管事件处理（@ / 戳一戳回复）
-|   +-- danmu-ws.js         B站弹幕 WebSocket 连接层（WBI 签名/认证/心跳/重连，多房间管理）
-|   +-- guard-monitor.js    上舰监控（集成 bili-guard-monitor，识别上舰事件并发送群消息）
-|   +-- live-report.js      直播报告数据采集层（弹幕/礼物/盲盒/SC/大航海累计 + 报告生成发送）
-|   +-- report-generator.js StarBot 直播报告生成器桥接（CommonJS -> ESM 动态导入）
-|   +-- web.js              WebUI Express 后端 API（含 UID 状态缓存）
-|   +-- live-report/        StarBot 直播报告生成器（ESM 子包，"给参数 -> 出图"）
-+-- resources/starbot/      直播报告所需字体与图标（normal/bold/cloud.ttf 等）
-+-- public/
-|   +-- index.html          WebUI 页面（SVG 平面图标）
-|   +-- style.css           样式
-|   +-- app.js              前端逻辑
-+-- data/
-|   +-- config.json         运行时配置（自动生成，通过 WebUI 管理）
-|   +-- live-report-data.json  直播报告采集数据（自动生成，重启可恢复采集进度）
-+-- package.json
-+-- .env                    环境变量配置（启动前需修改）
-+-- README.md
-```
+三种系统都可在原终端按 `Ctrl+C` 停止服务。`.env` 修改后请重启 RadishBot。容器部署请见 [Docker Compose 部署说明](deploy/docker/README.md)。
 
----
+### 配置项
 
-## 上舰监控与直播报告（集成功能）
+| `.env` 变量 | 示例或默认值 | 用途 |
+| --- | --- | --- |
+| `ONEBOT_HTTP_URL` | `http://127.0.0.1:3000` | OneBot HTTP API 的基础地址 |
+| `ONEBOT_ACCESS_TOKEN` | 自行生成，至少 16 个字符 | 与 OneBot HTTP API 的访问令牌一致，启动必填 |
+| `ONEBOT_EVENT_TOKEN` | 自行生成，至少 16 个字符 | 与 HTTP POST 事件签名密钥一致，使用 QQ 事件功能时必填 |
+| `ONEBOT_EVENT_PORT` | 留空，或填 `3002` | 留空时使用 WebUI 端口。填写不同的端口可独立接收 `/onebot/event` |
+| `WEB_HOST` / `WEB_PORT` | `127.0.0.1` / `3001` | WebUI 地址。远程管理请通过受控的 HTTPS 反向代理访问本机回环地址 |
+| `STREAM_ROBOT_WEBUI_PASSWORD` | 自行生成，至少 24 个字符 | WebUI 用户名为 `admin`。启用登录后才可测试、手动发送或操作发信暂停 |
+| `CHECK_INTERVAL` | `30000` | 默认直播轮询间隔，单位毫秒。WebUI 保存的设置优先 |
+| `QQ_TEST_GROUPS` | 留空，或填写用逗号分隔的群号 | 允许发送测试消息的额外 QQ 群。已添加的监听群自动允许测试 |
 
-两个功能均通过同一条 B站弹幕 WebSocket 连接工作（仅对开启了功能的监听对象建立连接，短号/实际房间号自动解析并共享连接），互不影响原有的开播轮询。
+旧安装可以沿用已有 `.env` 和数据。若迁移到新变量名，请从 `.env.example` 补充所需配置并保留已生成的凭据。事件与管理端口建议留在本机或容器私有网络。
 
-### 开关模型
+## 首次使用 WebUI
 
-| 层级 | 说明 |
-|------|------|
-| 全局开关 | WebUI「设置 → 上舰监控 / 直播报告」区块的总开关与模板/选项 |
-| 对象开关 | 每个监听对象「设置 → 上舰监控 / 直播报告」单独开关（缺省跟随全局）；直播报告展示内容也可在对象设置中覆盖全局默认 |
-| 生效条件 | 对象级开关优先：对象未单独设置时跟随全局；仅当对象开启功能时该房间才会建立弹幕连接并推送 |
+1. 打开 `http://127.0.0.1:3001`，使用 `admin` 和已配置的后台口令登录，确认概览显示「OneBot 已连接」。
+2. 打开「监听管理」，添加主播 UID 或直播间房间号，填写接收消息的 QQ 群号。一个群只关联一个监听对象。同一主播可配置到多个群。
+3. 在监听对象的设置中启用「授权 QQ 主动通知」。可用「预览」查看模板效果，再在目标群执行一次测试发送验证投递。
+4. 在「设置」中编辑全局模板和默认开关，也可在各监听对象的设置单独覆盖。需要动态转发或直播间 AI 回复时，按 [B 站登录说明](docs/bilibili-login.md) 配置登录。
 
-### 上舰监控
+开播模板支持 `{{title}}`（标题）、`{{url}}`（直播间地址）、`{{roomId}}`（房间号）、`{{name}}` / `{{roomName}}`（主播名）与 `{{cover:image}}`（封面）。发送 @全体成员需要 QQ 账号在目标群拥有相应权限。
 
-- 监听 `USER_TOAST_MSG` / `USER_TOAST_MSG_V2` / `GUARD_BUY` 事件，自动做短窗口去重（同一次上舰的多条推送只发一条消息）
-- 提示文案占位符：`{username}`（上舰用户）、`{anchor}`（主播昵称）、`{room}`（实际房间号）、`{guard}`（舰长/提督/总督）、`{guard_short}`（舰/提/总）
-- 弹幕服务器连接需要 WBI 签名（自动完成）；若遇到 -352 风控，可在 WebUI「动态监测通用」中粘贴 B站 Cookie 复用
+## QQ 发信控制
 
-### 直播报告
+- 「暂停所有 QQ 发信」会清空待发队列，直播监控与预览继续运行。已经发往 OneBot 服务的请求可能完成。可用 `QQ_SEND_PAUSED=1` 强制暂停，移除后重启再从后台恢复。
+- 开播、下播、动态、直播报告、上舰、粉丝和生日通知需要监听对象授权。每分钟每个账号最多发送 10 条，每个会话最多 3 条。队列最多等待 24 条。
+- 投递记录保存在 `data/qq-outbox.json`。账号或会话明确拒绝后会限制对应发送，结果未知的记录保留七天供核对。
 
-- 采集范围：弹幕数/弹幕人数、礼物收益（金瓜子，含盲盒盈亏）、SC 收益、开通大航海数与观众列表、五类排行榜、五类互动曲线、弹幕词云
-- 开播时记录粉丝数与大航海数基线，下播后重新获取构成"变动"数据；下播后等待 90 秒再生成，以纳入尾部补推的礼物与 SC
-- 报告图片以 `base64://` 图片消息段发送（消息模板中 `{{report:image}}` 位置插入整张图片）
-- 全局「设置 → 直播报告」配置默认展示内容；每个监听对象可在自己的「设置 → 直播报告」中独立选择栏目和排行榜数量。同一主播发送到不同群时，按各自选项分别生成报告图片
-- 采集数据实时落盘到 `data/live-report-data.json`，机器人重启后若主播仍在直播会自动恢复累计数据
-- 收尾前冻结一份本场数据快照，同一主播发往各群的统计总量一致；栏目和 Top N 数量仍按各对象设置展示。首次下播时间不会被延迟的旧轮询状态改写。报告统一按北京时间显示。
-- 普通礼物兼容 V1/V2：优先实付单价，缺失时使用总金额，最后回退旧消息标价；明确的零金额不补成标价。缺少 UID 仍计金额，送礼人数和实名排行可能不完整。
-- 在“采集概况 → 查看采集详情”核对实际登录认证、访客状态、断线和解码异常。填入 Cookie 不等于已取得登录身份；保存不同 Cookie 后自动重新认证。网络中断期间未收到的消息无法可靠补齐。
-- 大航海变动使用本场首次采集的开播基线；短暂下播后重开继续使用该基线，直播中预览会查询当前人数。盲盒盈亏只展示本直播间的数据。
-- 弹幕词云使用默认中文词典分词，并过滤代词、虚词、空白、标点等；可通过 `DANMU_CLOUD_STOP_WORDS` 额外配置停用词。此过滤不影响弹幕总数与排行榜。
-- 已知限制：粉丝团统计需要登录；开播基线或收尾接口失败时对应值显示 `?`，变动标记为未知。盲盒金额兼容原始 `blind_gift`、旧扁平字段和 V2；缺少成本或开出价值时仅计数量，不计算该笔盈亏。
+## 常见问题
 
----
+| 现象 | 检查方式 |
+| --- | --- |
+| OneBot 未连接，或 API 返回 HTML | 核对 `ONEBOT_HTTP_URL` 指向 OneBot HTTP API 端口，确认服务已经监听、QQ 已登录，且 `get_login_info` 返回含 QQ 号的 JSON |
+| API 鉴权失败 | 核对 HTTP API 的访问令牌与 `ONEBOT_ACCESS_TOKEN` 是否一致，修改后重启 RadishBot |
+| 能发送通知，收不到 QQ 指令 | 核对上报 URL、事件端口、数组消息格式和独立的 `ONEBOT_EVENT_TOKEN`，然后检查监听对象是否启用对应功能 |
+| 测试发送按钮不可用 | 使用后台管理员登录，确认目标群已配置，并检查是否暂停发信 |
+| 更新或迁移后找不到设置 | 核对是否使用原 `.env` 和 `data/`。源码部署的监听对象保存在 `data/config.json`，Docker 部署的 Bot 数据在 `data/bot/` |
 
-## NapCat 配置说明（补充）
+## 功能与维护文档
 
-NapCat 有两种 HTTP 相关的网络适配器，务必区分：
+| 功能 | 说明 |
+| --- | --- |
+| 直播提醒 | 支持开播、下播提醒、直播时长、封面、消息预览和手动发送。开播与下播可分别配置 @全体成员 |
+| 上舰监控与直播报告 | 共用一条 B 站弹幕连接。上舰通知支持舰长、提督和总督，以及带用户名、主播名和身份的消息模板。下播后生成包含弹幕、礼物、盲盒、SC、大航海、互动曲线与词云的图片，可按对象选择报告内容 |
+| 动态与粉丝统计 | 转发已登录 B 站账号能够读取的最新动态，支持手动转发。可按新增粉丝数量或自定义里程碑发送提醒，粉丝动态板每周汇总变化 |
+| QQ AI 托管 | 可通过 @ 或引用机器人触发，多轮对话按群和成员隔离。每个监听对象可使用独立模型与 API。戳一戳和主播免 @ 回复可按群启用 |
+| 直播间 AI 回复 | 使用已登录的 B 站账号参与弹幕聊天，支持房间级上下文、冷却和独立模型设置，默认关闭 |
+| 群管理 | 可用屏蔽词库审核普通消息，图片优先使用本地 OCR，可配置视觉模型兜底。启用撤回操作需要目标群的相应权限 |
+| 群内工具 | 成员可通过指令询问今日三餐或饮品，机器人从本地菜单随机推荐并绘制配图。授权的管理员可查询状态、领取日志或重启 RadishBot |
 
-| 适配器类型 | 说明 | 本项目是否需要 |
-|------------|------|----------------|
-| **HTTP 服务器** | NapCat 提供 API 端点，供外部程序调用（如发送消息） | 需要 |
-| **HTTP 客户端** | NapCat 主动向 Bot 上报 QQ 事件 | AI 托管、群管理和管理员指令需要 |
+功能配置见 [AI 托管](docs/ai-hosting.md)、[直播间 AI 回复](docs/danmu-ai.md)、[群管理](docs/group-moderation.md)、[QQ 管理员模式](docs/admin-commands.md)和[本地 OCR](docs/local-ocr.md)。
 
-配置 HTTP 客户端时，使用 Bot 的本机地址，例如 `http://127.0.0.1:3002/onebot/event`，并把 `ONEBOT_EVENT_PORT` 设为 `3002`。保留旧端口时使用 `WEB_PORT`。消息格式选择数组，HTTP 客户端 `token` 和 Bot 的 `ONEBOT_EVENT_TOKEN` 使用同一个随机值。所有 POST 事件都验证签名，缺少密钥时事件入口停用。GET 仅用于连通性探测。公网 HTTPS 反代只转发所需的管理页面和管理 API，回调端口留在本机或容器私网。详见 [QQ 管理员模式](docs/admin-commands.md)。
+部署迁移前请备份 `.env` 和 `data/`。发布使用白名单打包脚本，输出源码包、Docker 包和 SHA-256 校验文件。 [安全更新与源码发布](docs/update-safety.md) · [仓库文件说明](docs/repository-layout.md) · [源码分享指南](SHARE_README.md)
 
-### QQ 发信控制
+## 许可证与项目致谢
 
-- 使用 Bot 后台管理员登录后，可以暂停和恢复 QQ 发信、测试发送、立即发送和手动转发。额外的测试群可用 `QQ_TEST_GROUPS` 配置，群号以逗号分隔。发前可在监听对象页面预览。
-- 在每个需要主动通知的监听对象设置中开启「授权 QQ 主动通知」。开播、下播、动态、直播报告、粉丝、上舰和生日通知使用该授权。开播或下播的 @全体需在对应对象中单独启用。
-- 「暂停所有 QQ 发信」会立即清空待发队列，监控和预览仍继续。已经交给 QQ 适配器的请求可能完成。设置 `QQ_SEND_PAUSED=1` 可在启动时强制暂停。移除此变量并重启后，可以在后台手动恢复。
-- 发信预算为每分钟每账号 10 条、每会话 3 条。队列最多等待 24 条，各业务设置发送有效期。群管警告合并，动态图文随正文合发，AI 生成内容和动态文案经过词库及外链规则。
-- 投递状态保存在数据目录的 `qq-outbox.json`。账号或会话明确拒绝会停止对应发送，结果未知会保留七天供核对。核对账号与群权限后，在暂停时清除拒绝限制，再手动恢复。待核对记录不因解除停发而重发。
-- 上述预算用于控制群内通知量。需要按 QQ 官方授权发送的部署，请评估官方机器人能力并核对允许的使用方式。 [QQ 官方机器人接入指南](https://bot.q.qq.com/wiki/)
-
-从仓库根目录运行 `python scripts/build-release-pair.py --version 1.2.1 --output releases/v1.2.1` 可生成匹配的源码和 Docker Compose 发布包及 SHA-256 校验文件。
-
-> NapCat 官方文档：https://napneko.github.io/guide/napcat
-
-### 常见错误排查
-
-**错误：`Cannot POST /get_login_info` 或服务器返回 HTML 页面**
-
-这说明 `.env` 中的 `NAPCAT_HTTP_URL` 指向了错误的端口。常见原因：
-- 填的是 NapCat **WebUI 端口**（如 6099、8100）而非 OneBot **HTTP 服务器端口**（如 3000）
-- NapCat 中未添加「HTTP 服务器」适配器
-- 适配器未启用（`enable` 为 false）
-
-解决方法：
-1. 确认 NapCat WebUI 中「网络配置」页面已添加并启用了「HTTP 服务器」适配器
-2. 记下该适配器的端口号（如 3000）
-3. 在 `.env` 中设置 `NAPCAT_HTTP_URL=http://127.0.0.1:3000`（替换为你的实际端口）
-4. 重启本机器人程序
-
-**错误：`connect ECONNREFUSED`**
-
-NapCat 未启动，或 HTTP 服务器适配器未启用。请先启动 NapCat 并确认适配器状态。
-
-**错误：`token verify failed`**
-
-NapCat 的 HTTP 服务器适配器 token 与 `.env` 的 `NAPCAT_TOKEN` 不匹配。
-请将两边的 token 设置为相同的值，或都留空。
-
----
-
-## 技术说明
-
-### B站直播状态 API
-
-按主播 UID 查询：使用 `https://api.live.bilibili.com/room/v1/Room/getRoomInfoOld?mid={uid}` 获取直播间状态与房间号：
-
-- `liveStatus = 0`：未开播
-- `liveStatus = 1`：直播中
-- `liveStatus = 2`：轮播（录播）
-
-直播中时补充调用 `get_info?room_id={roomId}` 获取开播时间（`live_time`）与最新封面。
-
-### B站动态 API
-
-使用 `https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/space?host_mid={uid}` 获取主播动态，
-需要在 WebUI 中配置 B站登录 Cookie（SESSDATA），否则会被风控拦截（-352）。动态转发自动过滤 24 小时以外的动态，并按已转发记录去重。
-
-### OneBot 11 消息段
-
-开播提醒消息使用以下消息段类型构建：
-
-- `at`（qq=all）：@全体成员
-- `text`：文字内容
-- `image`：直播封面图片（传递 URL，由 NapCat 负责下载和发送）
-
-### 封面图片处理
-
-本机器人程序**不下载图片文件到本地**。封面图片以 URL 形式传递给 NapCat 的 `image` 消息段，由 NapCat 框架负责下载和发送。本地仅保存封面 URL 字符串用于状态记录，不涉及图片文件 I/O。
-
-### 内存优化
-
-- 配置文件使用 mtime 内存缓存，避免高频磁盘 I/O
-- HTTP 请求复用 Agent 连接池（keepAlive）
-- 批量房间检查限制并发数（最多 3 个同时请求）
-- 房间信息 30 秒缓存，减少重复 API 调用
-- 预编译正则表达式，避免每次消息构建时重复创建
-- 请求体大小限制 256KB，防止异常大 payload
-
----
-
-## 注意事项
-
-- 轮询间隔建议不低于 30 秒（`CHECK_INTERVAL=30000`），避免被 B站 API 限流
-- 运行参数和大模型配置可在 WebUI 的“设置”页签中保存；轮询间隔保存后立即生效。
-- Cloudflare 使用 Workers AI 配置；其他服务商以及本地部署使用 OpenAI-compatible 接口。本地服务仅允许 `http://127.0.0.1`/`localhost`，远程服务必须使用 HTTPS。
-- WebUI 不会向浏览器返回原始 API Key、Token 或 B站 Cookie；保存凭据后页面仅显示已配置状态，留空会保留已有凭据。
-- @全体成员需要机器人为群管理员或群主，否则 @全体成员无效
-- 机器人启动后，配置数据存储在 `data/config.json`，可手动备份
-- 使用 `npm start` 或 `node scripts/start-bot.js` 时，在原终端按 `Ctrl+C` 即可停止 Bot，包括通过 QQ 重启之后
-- 如果修改了 `.env` 文件，需要重启本程序才能生效
-- 如果修改了 NapCat 配置文件，需要重启 NapCat 才能生效
-
----
-
-## 版权与开源协议说明
-
-- **直播报告生成器**（`src/live-report/` 目录及 `resources/starbot/` 资源）基于 [StarBot](https://github.com/Starlwr/StarBot)（Python 原版，AGPL-3.0 协议）的 Node.js 实现修正集成而来，遵循 **AGPL-3.0-only** 开源协议（完整文本见 [LICENSE](./LICENSE)）；生成器源文件头部均带有 `SPDX-License-Identifier: AGPL-3.0-only` 声明与原始版权信息，每张直播报告图片底部均保留原项目署名与地址，并注明本项目基于其修正集成。
-- 若仅在本机自用（不分发代码、不作为网络服务提供给他人使用），AGPL-3.0 不产生额外义务。
-- 若将本项目（含该生成器）分享给他人，需按 AGPL-3.0 一并提供源代码、保留原始版权标注与署名，并在 README 中说明修改内容（本节即修改说明）。
-- **上舰监控**弹幕协议逻辑参考自 bili-guard-monitor（Node.js 版，协议行为与原工具保持一致）。
-
----
-
-## License
-
-本项目以 **AGPL-3.0-only** 发布（完整文本见 [LICENSE](./LICENSE)）。其中直播报告生成器（`src/live-report/` 与 `resources/starbot/`）是 [StarBot](https://github.com/Starlwr/StarBot)（AGPL-3.0）的衍生作品，遵循同一许可证；详见上文「版权与开源协议说明」。
+RadishBot 以 AGPL-3.0-only 发布。直播报告生成器及配套字体与图标基于 StarBot 的 Node.js 移植版本修正集成，保留原源码版权声明和报告署名。上舰监控参考 bili-guard-monitor 的弹幕协议逻辑。 [完整许可证](LICENSE) · [StarBot](https://github.com/Starlwr/StarBot) · [OCR 第三方声明](ocr/THIRD_PARTY_NOTICES.md)

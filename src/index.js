@@ -5,7 +5,7 @@ var fs = require("fs");
 
 var nodeMajor = Number(process.versions.node.split(".")[0]);
 if (nodeMajor < 22 || nodeMajor >= 25) {
-  console.error("Stream-Robot 需要 Node.js 22 或 24 LTS（>=22 <25）。");
+  console.error("RadishBot 需要 Node.js 22 或 24 LTS（>=22 <25）。");
   process.exit(1);
 }
 
@@ -80,7 +80,7 @@ function safeParseInt(value, defaultValue, min, max) {
 }
 
 var createWebApp = require("./web").createWebApp;
-var NapCatClient = require("./napcat").NapCatClient;
+var { OneBotClient } = require("./onebot");
 var checkLiveStatus = require("./notifier").checkLiveStatus;
 var checkFollowers = require("./followers").checkFollowers;
 var { createDynamicsMonitor } = require("./dynamics");
@@ -101,8 +101,11 @@ var { createAdminCommands, isRoomAdmin, MAX_EVENT_AGE_SEC } = require("./admin-c
 var WEB_PORT = safeParseInt(process.env.WEB_PORT || "3001", 3001, 1, 65535);
 var ONEBOT_EVENT_PORT = Number(process.env.ONEBOT_EVENT_PORT || 0);
 var WEB_HOST = process.env.WEB_HOST || "127.0.0.1";
-var NAPCAT_HTTP_URL = process.env.NAPCAT_HTTP_URL || "http://127.0.0.1:3000";
-var NAPCAT_TOKEN = String(process.env.NAPCAT_TOKEN || "").trim();
+// Keep existing deployments working with their old environment variable names.
+var ONEBOT_HTTP_URL = launchEnvironment.ONEBOT_HTTP_URL || launchEnvironment.NAPCAT_HTTP_URL ||
+  process.env.ONEBOT_HTTP_URL || process.env.NAPCAT_HTTP_URL || "http://127.0.0.1:3000";
+var ONEBOT_ACCESS_TOKEN = String(launchEnvironment.ONEBOT_ACCESS_TOKEN || launchEnvironment.NAPCAT_TOKEN ||
+  process.env.ONEBOT_ACCESS_TOKEN || process.env.NAPCAT_TOKEN || "").trim();
 var ENV_CHECK_INTERVAL = safeParseInt(process.env.CHECK_INTERVAL || "30000", 30000, 10000, 3600000);
 var dockerSupervised = process.env.STREAM_ROBOT_UPDATE_MODE === "image" &&
   ["bot", "combined"].includes(process.env.STREAM_ROBOT_SERVICE);
@@ -140,8 +143,8 @@ if (dockerSupervised && String(process.env.ONEBOT_EVENT_TOKEN || "").trim().leng
   console.error("Docker Bot 缺少事件签名令牌，请检查发布包中的 Docker 托管器配置。");
   process.exit(1);
 }
-if (NAPCAT_TOKEN.length < 16) {
-  console.error("NAPCAT_TOKEN 必须设置为至少 16 个字符，并与 NapCat HTTP 服务器适配器的 token 相同。");
+if (ONEBOT_ACCESS_TOKEN.length < 16) {
+  console.error("ONEBOT_ACCESS_TOKEN 必须至少 16 个字符，并与 OneBot HTTP API 的访问令牌一致。");
   process.exit(1);
 }
 
@@ -159,15 +162,15 @@ function sanitizeUrl(url) {
   }
 }
 
-// 校验 NapCat URL：只允许 http/https，且建议仅本机回环地址
-var napcatBaseUrl = NAPCAT_HTTP_URL;
+// 校验 OneBot URL：只允许 http/https，且建议仅本机回环地址
+var onebotBaseUrl = ONEBOT_HTTP_URL;
 try {
-  var napcatUrl = new URL(NAPCAT_HTTP_URL);
-  if (napcatUrl.protocol !== "http:" && napcatUrl.protocol !== "https:") {
-    napcatBaseUrl = "http://127.0.0.1:3000";
+  var onebotUrl = new URL(ONEBOT_HTTP_URL);
+  if (onebotUrl.protocol !== "http:" && onebotUrl.protocol !== "https:") {
+    onebotBaseUrl = "http://127.0.0.1:3000";
   }
 } catch (e) {
-  napcatBaseUrl = "http://127.0.0.1:3000";
+  onebotBaseUrl = "http://127.0.0.1:3000";
 }
 
 var testGroups = qqTestGroups();
@@ -205,9 +208,9 @@ function qqUpdateState() {
     return { resumedAt, held: error.code !== "ENOENT" };
   }
 }
-var napcatClient = new NapCatClient({
-  baseUrl: napcatBaseUrl,
-  token: NAPCAT_TOKEN,
+var onebotClient = new OneBotClient({
+  baseUrl: onebotBaseUrl,
+  token: ONEBOT_ACCESS_TOKEN,
   qqOutbox: {
     statePath: path.join(qqStateDirectory, "qq-outbox.json"),
     forcePause: process.env.QQ_SEND_PAUSED === "1",
@@ -261,7 +264,7 @@ var adminDataDirectory = path.join(path.dirname(CONFIG_PATH), "admin");
 var botLog = createBotLog(path.join(adminDataDirectory, "log"), {
   getSecrets: function () {
     var config = safeLoadConfig();
-    var secrets = [NAPCAT_TOKEN, dashboardPassword, process.env.ONEBOT_EVENT_TOKEN, process.env.STREAM_ROBOT_UPDATE_ADMIN_TOKEN,
+    var secrets = [ONEBOT_ACCESS_TOKEN, dashboardPassword, process.env.ONEBOT_EVENT_TOKEN, process.env.STREAM_ROBOT_UPDATE_ADMIN_TOKEN,
       process.env.NAPCAT_WEBUI_TOKEN, process.env.WEBUI_TOKEN];
     if (config) {
       var cookie = config.dynamicCookie || "";
@@ -291,14 +294,14 @@ var botRestart = createBotRestart({
   cooldownMs: (MAX_EVENT_AGE_SEC + 31) * 1000
 });
 var adminCommands = createAdminCommands({
-  napcatClient: napcatClient, log: botLog, reboot: botRestart, getConfig: safeLoadConfig, getCheckInterval: effectiveCheckInterval
+  onebotClient: onebotClient, log: botLog, reboot: botRestart, getConfig: safeLoadConfig, getCheckInterval: effectiveCheckInterval
 });
 
 console.log("========================================");
-console.log("  Stream-Robot 哔哩哔哩开播提醒机器人");
-console.log("  基于 NapCat (OneBot 11) 框架");
+console.log("  RadishBot 哔哩哔哩开播提醒机器人");
+console.log("  通过 OneBot 11 协议框架接入 QQ");
 console.log("========================================");
-console.log("NapCat HTTP: " + sanitizeUrl(NAPCAT_HTTP_URL));
+console.log("OneBot HTTP API: " + sanitizeUrl(ONEBOT_HTTP_URL));
 console.log("WebUI 端口:  " + WEB_PORT);
 console.log("轮询间隔:    " + (ENV_CHECK_INTERVAL / 1000) + "秒");
 console.log("========================================\n");
@@ -318,8 +321,8 @@ danmuHub.on("log", function (level, msg) {
   else console.log(line);
 });
 
-var guardMonitor = createGuardMonitor(napcatClient, loadConfig, danmuHub);
-var liveReportModule = createLiveReportModule(napcatClient, loadConfig, danmuHub);
+var guardMonitor = createGuardMonitor(onebotClient, loadConfig, danmuHub);
+var liveReportModule = createLiveReportModule(onebotClient, loadConfig, danmuHub);
 var danmuAi = createDanmuAi(loadConfig, danmuHub);
 
 // 群通知功能需要 QQ 群；直播间 AI 回复也可独立维持弹幕连接。
@@ -406,8 +409,8 @@ function scheduleDanmuReconcile(delayMs) {
   }, delayMs != null ? delayMs : 2000);
 }
 
-var dynamicsMonitor = createDynamicsMonitor(napcatClient, loadConfig);
-var webApp = createWebApp(napcatClient, {
+var dynamicsMonitor = createDynamicsMonitor(onebotClient, loadConfig);
+var webApp = createWebApp(onebotClient, {
   port: WEB_PORT,
   eventPort: ONEBOT_EVENT_PORT,
   dashboardPassword: dashboardPassword,
@@ -425,30 +428,19 @@ var webApp = createWebApp(napcatClient, {
   }
 });
 if (String(process.env.ONEBOT_EVENT_TOKEN || "").trim().length < 16) {
-  console.warn("[OneBot] QQ 事件回调已停用，请配置 ONEBOT_EVENT_TOKEN 和 NapCat HTTP 客户端签名密钥");
+  console.warn("[OneBot] QQ 事件回调已停用，请配置 ONEBOT_EVENT_TOKEN 和 OneBot HTTP 事件上报的签名密钥");
 }
 webApp.biliAuth.start();
 
 var webServer = webApp.app.listen(webApp.port, WEB_HOST, function () {
   console.info("WebUI 已启动: http://" + WEB_HOST + ":" + webApp.port);
 
-  // 启动时测试 NapCat 连接（带完整错误处理）
-  napcatClient.checkRoot().then(function (rootCheck) {
-    if (!rootCheck.ok) {
-      console.warn("NapCat 连接失败");
-      console.warn("请在 NapCat WebUI 的网络配置中添加 HTTP 服务器适配器。");
-      return;
+  onebotClient.ping().then(function (result) {
+    if (result.ok) {
+      console.log("OneBot 连接正常，机器人 QQ: " + result.data.user_id);
+    } else {
+      console.warn("OneBot 连接检查未通过，请检查 HTTP API 地址、访问令牌和 QQ 登录状态。");
     }
-    console.log("NapCat OneBot HTTP Server 检测正常: " + rootCheck.message);
-    return napcatClient.ping().then(function (result) {
-      if (result.ok) {
-        console.log("NapCat 连接正常，机器人QQ: " + (result.data.user_id || "未知"));
-      } else {
-        console.warn("NapCat API 调用失败: " + result.error);
-      }
-    });
-  }).catch(function () {
-    console.warn("NapCat 连接检查异常");
   });
 });
 var eventServer = ONEBOT_EVENT_PORT ? require("node:http").createServer(function (req, res) {
@@ -511,7 +503,7 @@ async function runCheck() {
   }
   isChecking = true;
   try {
-    var result = await checkLiveStatus(napcatClient);
+    var result = await checkLiveStatus(onebotClient);
     if (result.checked > 0) {
       var logCheck = result.errors ? console.warn : console.log;
       logCheck("[" + new Date().toLocaleTimeString("zh-CN") + "] 检查" + result.checked + "个房间, 通知" + result.notified + "次" + (result.errors ? ", 错误" + result.errors : ""));
@@ -622,7 +614,7 @@ async function runFollowerCheckNow() {
   if (shuttingDown || isFollowerChecking) return null;
   isFollowerChecking = true;
   try {
-    var result = await checkFollowers(napcatClient);
+    var result = await checkFollowers(onebotClient);
     if (result.checked > 0 || result.errors) {
       var logCheck = result.errors ? console.warn : console.log;
       logCheck("[" + new Date().toLocaleTimeString("zh-CN") + "] 粉丝监测 " + result.checked + " 个对象，通知 " + result.notified + " 次" + (result.errors ? ", 错误 " + result.errors : ""));
@@ -701,7 +693,7 @@ async function runBirthdayGreetingCheck() {
           if (Number(wishes[groupId]) === date.year || !latest.rooms.some(function (room) {
             return String(room.groupId) === groupId && String(room.roomId || "") === BIRTHDAY_ROOM_ID;
           })) return;
-          await napcatClient.sendGroupMsg(groupId, [
+          await onebotClient.sendGroupMsg(groupId, [
             { type: "at", data: { qq: BIRTHDAY_QQ } },
             { type: "text", data: { text: "祝顾俟不咕咕生日快乐！" } }
           ], { source: "birthday", room: groups[groupId], eventId: "birthday:" + date.year,
@@ -743,7 +735,7 @@ var managerWatchdog = null;
 async function shutdown(insideConfigLock, exitCode = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
-  napcatClient.qqOutbox.stop();
+  onebotClient.qqOutbox.stop();
   console.info("Bot 正在退出");
   webServer.close();
   webServer.closeAllConnections();

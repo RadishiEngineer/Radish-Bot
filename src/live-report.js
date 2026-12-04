@@ -8,7 +8,7 @@
  * - 在开播时记录粉丝/粉丝团（勋章点亮数）/大航海基线，下播后重新获取，构成"变动"数据；
  *   （粉丝团接口需要登录，使用配置的 B站 Cookie，未配置时该行显示 "?"）
  * - 下播后等待一段缓冲时间，构建 param 调用生成器出图，并按模板通过
- *   NapCat OneBot HTTP API 发送到开启了直播报告的 QQ 群。
+ *   OneBot HTTP API 发送到开启了直播报告的 QQ 群。
  *
  * 配置：
  * - config.liveReportEnabled        全局总开关
@@ -642,7 +642,7 @@ function buildParam(rec, opts, fallbackFace) {
 // 模块主体
 // ===========================================================================
 
-function createLiveReportModule(napcatClient, getConfig, hub) {
+function createLiveReportModule(onebotClient, getConfig, hub) {
   // 支持注入配置读取器（测试隔离），缺省读取真实配置
   var configLoader = typeof getConfig === "function" ? getConfig : loadConfig;
   var recorders = Object.create(null); // uid -> Recorder
@@ -1508,7 +1508,7 @@ function createLiveReportModule(napcatClient, getConfig, hub) {
             roomId: frozen.state.roomId,
             duration: durationText
           }, base64);
-          var delivery = await napcatClient.sendGroupMsg(room.groupId, message, {
+          var delivery = await onebotClient.sendGroupMsg(room.groupId, message, {
             source: "live-report", room, eventId: ["live-report", uid, frozen.state.startTs || frozen.state.endTs],
             occurredAt: endedAt, expiresAt
           });

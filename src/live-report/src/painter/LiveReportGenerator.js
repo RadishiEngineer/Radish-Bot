@@ -447,7 +447,7 @@ export class LiveReportGenerator {
         pic.setRowSpace(10);
         pic.drawTextRight(50, "Designed By StarBot", Color.GRAY, logoLimit);
         pic.drawTextRight(50, "原项目：https://github.com/Starlwr/StarBot (AGPL-3.0)", Color.LINK, logoLimit);
-        pic.drawTextRight(50, "本报告由 Stream-Robot 基于 StarBot 修正集成生成", Color.GRAY, logoLimit);
+        pic.drawTextRight(50, "本报告由 RadishBot 基于 StarBot 修正集成生成", Color.GRAY, logoLimit);
         pic.cropAndPasteBottom();
 
         if (config.get("SAVE_LIVE_REPORT_IMAGE")) {

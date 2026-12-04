@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Stream-Robot 管理中心</title>
+  <title>RadishBot 管理中心</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -14,7 +14,7 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="5"/><path d="m8 5 2-2m6 2-2-2M8 11h.01M16 11h.01M8.5 15.2c2.1 1.1 4.9 1.1 7 0"/></svg>
         </span>
         <span>
-          <strong>Stream-Robot</strong>
+          <strong>RadishBot</strong>
           <small>管理中心</small>
         </span>
       </div>
@@ -41,7 +41,7 @@
     <main class="main-content">
       <section class="page-view is-active" data-view="overview">
         <header class="page-header hero-header">
-          <p class="eyebrow">STREAM ROBOT</p>
+          <p class="eyebrow">RadishBot</p>
           <h1>今天也保持连接。</h1>
           <p class="page-description">快速确认服务状态与监听规模，其他配置各归其位。</p>
         </header>
@@ -53,11 +53,11 @@
             </div>
             <div class="metric-copy">
               <span class="metric-label">连接状态</span>
-              <div id="napcat-status" class="status-badge status-unknown">
+              <div id="onebot-status" class="status-badge status-unknown">
                 <span class="status-dot"></span>
                 <span class="status-text">检测中...</span>
               </div>
-              <p>NapCat OneBot 服务</p>
+              <p>OneBot 11 服务</p>
             </div>
           </article>
 
@@ -523,7 +523,7 @@
           <section class="content-card settings-section moderation-settings-section">
             <div class="section-heading"><div><h2>自动群管理</h2><p>集中管理屏蔽词和拦截方式。普通消息无需 @ 机器人即可检测。</p></div></div>
             <label class="setting-row"><span><strong>启用自动群管理</strong><small>独立于 AI 托管；bot 须具备群管理员或群主权限</small></span><span class="toggle"><input type="checkbox" id="toggle-moderation-enabled"><span class="toggle-slider"></span></span></label>
-            <label class="setting-row"><span><strong>识别图片中的文字</strong><small>优先在服务器本地识别，不依赖 NapCat OCR；无可信文字或识别失败时可由 AI 兜底</small></span><span class="toggle"><input type="checkbox" id="toggle-moderation-ocr"><span class="toggle-slider"></span></span></label>
+            <label class="setting-row"><span><strong>识别图片中的文字</strong><small>优先在服务器本地识别，不依赖 OneBot OCR 接口；无可信文字或识别失败时可由 AI 兜底</small></span><span class="toggle"><input type="checkbox" id="toggle-moderation-ocr"><span class="toggle-slider"></span></span></label>
             <label class="setting-row"><span><strong>OCR 识别不可靠时使用 AI 识图</strong><small>向该群 AI 托管配置的模型提交图片，用固定提示词提取文字和画面描述；模型须支持图片输入</small></span><span class="toggle"><input type="checkbox" id="toggle-moderation-ai-fallback"><span class="toggle-slider"></span></span></label>
             <div class="settings-fields moderation-fields">
               <div class="form-group moderation-words"><label for="input-moderation-words">屏蔽词库</label><textarea id="input-moderation-words" class="template-textarea" rows="7" maxlength="40500" placeholder="每行一个屏蔽词"></textarea><p class="field-hint">最多 500 个词，每词最多 80 字；包含匹配，忽略大小写、全半角、空白和零宽字符。空词库不执行拦截。</p></div>

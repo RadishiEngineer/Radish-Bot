@@ -58,7 +58,7 @@ async function getImageDataUrl(image, client) {
       freshUrl = safeImageUrl(info && info.url);
       if (info && typeof info.file === "string") {
         var hash = file.split(".")[0].toLowerCase();
-        // 路径来自已认证 NapCat 的 get_image 返回，不接受事件内任意本地路径。
+        // 路径来自已认证 OneBot 服务 的 get_image 返回，不接受事件内任意本地路径。
         // 必须是以消息图片 MD5 命名的缓存文件，且原始字节 MD5 完全相符。
         var actualPath = await fs.promises.realpath(info.file);
         if (!path.basename(actualPath).toLowerCase().startsWith(hash)) throw new Error("图片缓存标识不匹配");
@@ -79,7 +79,7 @@ async function getImageDataUrl(image, client) {
           return imageDataUrl(bytes);
         } finally { await handle.close(); }
       }
-    } catch (e) { /* NapCat 远程部署、缓存不可读或不匹配时仍尝试 QQ 图片 URL。 */ }
+    } catch (e) { /* OneBot 服务 远程部署、缓存不可读或不匹配时仍尝试 QQ 图片 URL。 */ }
   }
   return downloadImageAsDataUrl(freshUrl || image && image.url);
 }

@@ -51,7 +51,7 @@ function validateModerationSettings(raw) {
   return "";
 }
 
-// 只把 QQ 图片 CDN 的地址交给 NapCat，拒绝本地文件、内网和任意外部 URL。
+// 只把 QQ 图片 CDN 的地址交给 OneBot 服务，拒绝本地文件、内网和任意外部 URL。
 function safeImageUrl(value) {
   if (typeof value !== "string" || value.length > 4096 || /[\s\u0000-\u001f]/.test(value)) return "";
   try {
@@ -157,7 +157,7 @@ function createModerator(client, recognizeWithAi, recognizeLocally) {
         for (var seg of payload.message) {
           if (!seg || seg.type !== "image") continue;
           var image = safeImageUrl(seg.data && seg.data.url) || safeImageUrl(seg.data && seg.data.file);
-          if (!image) { log(payload, "图片缺少可识别的 QQ 图片地址，请检查 NapCat 图片 URL 上报设置"); continue; }
+          if (!image) { log(payload, "图片缺少可识别的 QQ 图片地址，请检查 OneBot 服务 图片 URL 上报设置"); continue; }
           if (seen.has(image)) continue;
           seen.add(image);
           try {

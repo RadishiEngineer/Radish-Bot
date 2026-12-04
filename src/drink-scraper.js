@@ -17,7 +17,7 @@ const MAX_ITEMS = 100;
 
 function requestText(source) {
   return new Promise(function (resolve, reject) {
-    var request = https.get(source.url, { headers: { "User-Agent": "Stream-Robot/1.0 (+local menu refresh)", "Accept": "text/html,application/xhtml+xml" }, timeout: 10000 }, function (response) {
+    var request = https.get(source.url, { headers: { "User-Agent": "RadishBot/1.0 (+local menu refresh)", "Accept": "text/html,application/xhtml+xml" }, timeout: 10000 }, function (response) {
       if (response.statusCode < 200 || response.statusCode >= 300) { response.resume(); return reject(new Error(source.brand + " 官网返回 " + response.statusCode)); }
       var finalHost = String(response.socket && response.socket.servername || source.host).toLowerCase();
       if (finalHost !== source.host) { response.resume(); return reject(new Error("来源跳转到未允许域名")); }
