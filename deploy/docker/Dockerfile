@@ -4,7 +4,7 @@ ARG NAPCAT_IMAGE=ghcr.io/napneko/nodenapcat@sha256:43e600211bc1ab273e9b2fc687763
 
 FROM ${NODE_IMAGE} AS node_runtime
 FROM ${NAPCAT_IMAGE}
-ARG APP_VERSION=1.2.2
+ARG APP_VERSION=1.2.3
 ARG VCS_REF=local
 LABEL org.opencontainers.image.title="RadishBot" \
       org.opencontainers.image.version=${APP_VERSION} \
