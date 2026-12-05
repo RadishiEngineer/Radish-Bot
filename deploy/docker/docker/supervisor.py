@@ -108,6 +108,9 @@ def main():
         # The upstream variable has a different meaning: NapCat's own WebUI login.
         common.pop("WEBUI_TOKEN", None)
         napcat_env = dict(common)
+        napcat_env["PATH"] = os.pathsep.join(
+            path for path in os.get_exec_path(common) if path != "/opt/radishbot-node/bin"
+        )
         napcat_env["WEBUI_TOKEN"] = secrets["NAPCAT_WEBUI_TOKEN"]
         napcat_env.pop("MODE", None)
         napcat_env.pop("ONEBOT_URL", None)

@@ -1,10 +1,10 @@
 # syntax=docker/dockerfile:1
 ARG NODE_IMAGE=node:22-bookworm-slim
-ARG NAPCAT_IMAGE=mlikiowa/napcat-docker:latest
+ARG NAPCAT_IMAGE=ghcr.io/napneko/nodenapcat@sha256:43e600211bc1ab273e9b2fc68776359d6cfbf03f99ba0f7cf52f3c99add51316
 
 FROM ${NODE_IMAGE} AS node_runtime
 FROM ${NAPCAT_IMAGE}
-ARG APP_VERSION=1.2.1
+ARG APP_VERSION=1.2.2
 ARG VCS_REF=local
 LABEL org.opencontainers.image.title="RadishBot" \
       org.opencontainers.image.version=${APP_VERSION} \
@@ -23,9 +23,9 @@ ENV DEBIAN_FRONTEND=noninteractive \
     STREAM_ROBOT_UPDATE_MODE=image \
     LOCAL_OCR_PYTHON=/opt/stream-robot/.venv-ocr/bin/python
 
-# Official Node Linux binaries support Ubuntu 22.04's glibc. Keep npm and its
-# executable links together with Node; do not reuse host node_modules.
-COPY --from=node_runtime /usr/local/ /usr/local/
+# Keep RadishBot's Node and npm separate from the NapCat base image's runtime.
+COPY --from=node_runtime /usr/local/ /opt/radishbot-node/
+ENV PATH="/opt/radishbot-node/bin:${PATH}"
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
        ca-certificates python3 python3-venv libgl1 libglib2.0-0 libgomp1 libatomic1 libstdc++6 tini \

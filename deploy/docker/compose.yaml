@@ -8,9 +8,9 @@ x-runtime: &runtime
 x-build: &build
   context: .
   args:
-    NAPCAT_IMAGE: ${NAPCAT_IMAGE:-mlikiowa/napcat-docker:latest}
+    NAPCAT_IMAGE: ${NAPCAT_IMAGE:-ghcr.io/napneko/nodenapcat@sha256:43e600211bc1ab273e9b2fc68776359d6cfbf03f99ba0f7cf52f3c99add51316}
     NODE_IMAGE: ${NODE_IMAGE:-node:22-bookworm-slim}
-    APP_VERSION: "1.2.1"
+    APP_VERSION: "1.2.2"
 
 services:
   napcat:
