@@ -1,12 +1,12 @@
 # RadishBot 的 Docker Compose 部署
 
-当前版本 `1.2.2`。发布包运行两项独立服务。OneBot 11 协议框架负责 QQ 登录、HTTP API 和事件上报，RadishBot 负责哔哩哔哩监控、WebUI 和本地 OCR。重启或更新 RadishBot 时可以保持 QQ 接入服务运行。
+当前版本 `1.2.3`。发布包运行两项独立服务。OneBot 11 协议框架负责 QQ 登录、HTTP API 和事件上报，RadishBot 负责哔哩哔哩监控、WebUI 和本地 OCR。重启或更新 RadishBot 时可以保持 QQ 接入服务运行。
 
 ## 启动与登录
 
 准备 Docker Engine 或 Docker Desktop 的 Linux 容器环境与 Docker Compose v2。发布构建目标为 Linux amd64。Windows 和 macOS 可通过 Docker Desktop 部署，arm64 环境需要验证基础镜像及原生依赖的兼容性。
 
-解压 `radishbot-docker-1.2.2.zip`，在含有 `compose.yaml` 和 `Dockerfile` 的目录运行：
+解压 `radishbot-docker-1.2.3.zip`，在含有 `compose.yaml` 和 `Dockerfile` 的目录运行：
 
 ```bash
 docker compose up -d --build

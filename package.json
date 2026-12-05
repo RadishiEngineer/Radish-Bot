@@ -1,6 +1,6 @@
 {
   "name": "radishbot",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "RadishBot 是通过 OneBot 11 接入 QQ 的哔哩哔哩直播提醒机器人，带 WebUI 管理界面",
   "main": "src/index.js",
   "type": "commonjs",
