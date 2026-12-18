@@ -184,7 +184,7 @@ class BiliApi {
 
   /**
    * 房间号（可短号）-> 实际房间号 + 主播 UID + 昵称
-   * 复用 StreamBot 的 fetchJson（域名白名单 + 速率限制），失败最多重试 3 次。
+   * 复用 RadishBot 的 fetchJson（域名白名单 + 速率限制），失败最多重试 3 次。
    */
   async roomInfo(room) {
     var lastErr = null;
@@ -675,24 +675,29 @@ class DanmuHub extends EventEmitter {
    * 解析为实际房间号后，启动新会话、更新别名、停止多余会话。
    */
   async setTargets(targets) {
+    const seq = ++this._reconcileSeq;
     var hub = this;
     if (!Array.isArray(targets)) targets = [];
-    if (targets.length > MAX_SESSIONS) targets = targets.slice(0, MAX_SESSIONS);
 
     // 按 configuredId 去重
     var desired = new Map(); // configuredId -> uid
     for (var i = 0; i < targets.length; i++) {
       var t = targets[i];
       var id = String(t.configuredId || "").trim();
-      if (!id || !/^[0-9]+$/.test(id)) continue;
+      if (!id || !/^[a-zA-Z0-9]{1,64}$/.test(id)) continue;
       desired.set(id, Number(t.uid) || 0);
     }
 
     // 解析实际房间号（缓存 10 分钟；失败沿用旧解析结果）
     var resolvedGroups = new Map(); // actualRoomId -> { meta, aliases:Set }
     for (var entry of desired) {
+      if (seq !== this._reconcileSeq) return this.status();
       var configuredId = entry[0];
       var uid = entry[1];
+      if (resolvedGroups.size >= MAX_SESSIONS) {
+        this._log("warn", "弹幕连接数已达上限（" + MAX_SESSIONS + "），后续房间未连接");
+        break;
+      }
       var cached = this._resolved.get(configuredId);
       var info = null;
       if (cached && Date.now() - cached.ts < this._resolveTtl) {
@@ -700,6 +705,7 @@ class DanmuHub extends EventEmitter {
       } else {
         try {
           var ri = await _sharedApi.roomInfo(configuredId);
+          if (seq !== this._reconcileSeq) return this.status();
           info = { roomId: ri.roomId, uid: ri.uid || uid, uname: ri.uname, ts: Date.now() };
           this._resolved.set(configuredId, info);
         } catch (e) {
@@ -722,6 +728,8 @@ class DanmuHub extends EventEmitter {
       if (info.uid) group.meta.uid = info.uid;
     }
 
+    // 等待网络期间可能已有更新的配置，或引擎已经停止。
+    if (seq !== this._reconcileSeq) return this.status();
     // 停止不再需要的会话；仍需要的会话更新别名与主播信息
     for (var pair of Array.from(this.sessions)) {
       var sid = pair[0];
@@ -745,10 +753,6 @@ class DanmuHub extends EventEmitter {
       const aid = pair2[0];
       const grp = pair2[1];
       if (this.sessions.has(aid)) continue;
-      if (this.sessions.size >= MAX_SESSIONS) {
-        this._log("warn", "弹幕连接数已达上限（" + MAX_SESSIONS + "），房间 " + aid + " 未连接");
-        break;
-      }
       const s = new DanmuSession(aid, grp.meta, this.opts);
       for (var alias of grp.aliases) s.aliases.add(alias);
       s.on("cmd", function (msg) { hub._emitCmd(s, msg); });
@@ -774,6 +778,7 @@ class DanmuHub extends EventEmitter {
 
   /** 停止全部会话（进程退出时调用）。 */
   closeAll() {
+    this._reconcileSeq++;
     for (var pair of this.sessions) {
       pair[1].stop();
     }

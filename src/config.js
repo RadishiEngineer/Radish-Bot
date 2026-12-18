@@ -230,6 +230,7 @@ const DEFAULT_CONFIG = {
   videoCoverInline: true,
   showDynamicText: true,
   showDynamicPic: true,
+  showDynamicOriginal: true,
   dynamicPicInline: true,
   dynamicCookie: "",
   biliAuth: sanitizeBiliAuth(),
@@ -420,6 +421,7 @@ const SETTINGS_KEYS = {
   videoCoverInline: "bool",
   showDynamicText: "bool",
   showDynamicPic: "bool",
+  showDynamicOriginal: "bool",
   dynamicPicInline: "bool",
   aiEnabled: "bool",
   danmuAiEnabled: "bool",
@@ -903,6 +905,7 @@ function loadConfig() {
       videoCoverInline: typeof parsed.videoCoverInline === "boolean" ? parsed.videoCoverInline : true,
       showDynamicText: typeof parsed.showDynamicText === "boolean" ? parsed.showDynamicText : true,
       showDynamicPic: typeof parsed.showDynamicPic === "boolean" ? parsed.showDynamicPic : true,
+      showDynamicOriginal: parsed.showDynamicOriginal !== false,
       dynamicPicInline: typeof parsed.dynamicPicInline === "boolean" ? parsed.dynamicPicInline : true,
       dynamicCookie: typeof parsed.dynamicCookie === "string" ? parsed.dynamicCookie.trim() : "",
       biliAuth: sanitizeBiliAuth(parsed.biliAuth),
@@ -918,7 +921,7 @@ function loadConfig() {
         // 动态转发的去重记录（uid -> [动态id]）必须跨重启保留，
         // 否则每次重启都会把 24 小时内的动态重新转发一遍。
         dynamic: sanitizeRuntimeStatus(parsed.runtime && parsed.runtime.dynamic),
-        // 手动转发的按群去重标记（uid -> [{ id, gid }]）同样跨重启保留
+        // 自动与手动转发的按群去重标记（uid -> [{ id, gid }]）跨重启保留
         dynamicManual: sanitizeRuntimeStatus(parsed.runtime && parsed.runtime.dynamicManual),
         todayMeals: sanitizeTodayMealRuntime(parsed.runtime && parsed.runtime.todayMeals),
         todayDrinks: sanitizeTodayDrinkRuntime(parsed.runtime && parsed.runtime.todayDrinks),
@@ -927,6 +930,13 @@ function loadConfig() {
       }
     };
 
+    // 兼容仅按 UID 记账的旧去重记录，后续新增群拥有独立记录。
+    if (Object.keys(merged.runtime.dynamic).length) {
+      const targets = parsed.runtime.dynamicLegacyTargets;
+      merged.runtime.dynamicLegacyTargets = Array.isArray(targets)
+        ? targets.filter(value => typeof value === "string" && /^\d{0,20}@\d{1,10}$/.test(value))
+        : rooms.filter(room => room.groupId).map(room => (room.uid || "") + "@" + room.groupId);
+    }
     Object.assign(merged, sanitizeDanmuAiSettings(parsed));
     _cache = merged;
     _cacheMtime = mtime;

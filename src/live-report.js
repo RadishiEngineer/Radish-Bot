@@ -25,6 +25,8 @@ const fs = require("fs");
 const path = require("path");
 const { loadConfig, roomSetting, sanitizeLiveReportOptions, DEFAULT_LIVE_REPORT_TEMPLATE, DEFAULT_LIVE_REPORT_OPTIONS } = require("./config");
 const { getFollowerCount, fetchJson } = require("./bilibili");
+const { parseGuard, GUARD_NAME, MATCH_WINDOW } = require("./guard-event");
+const { matchesRoom } = require("./room-match");
 const { getStreamerName } = require("./streamer-name");
 const { generateLiveReport, getResourceDir } = require("./report-generator");
 
@@ -69,7 +71,6 @@ const AUTOSAVE_MS = 60 * 1000;
 const RECORDER_RETENTION_MS = 24 * 60 * 60 * 1000;
 
 const GUARD_TIER_FIELD = { 1: "governor", 2: "commander", 3: "captain" };
-const GUARD_LEVEL_NAME = { 1: "总督", 2: "提督", 3: "舰长" };
 
 /**
  * 获取粉丝团人数（勋章点亮数），与原版 StarBot get_fans_medal_info 一致。
@@ -127,8 +128,14 @@ function messageTimestamp(v) {
   }
   var data = v.data || {};
   if (data.data && typeof data.data === "object" && !data.pb) data = data.data;
-  return eventTimestamp(data.timestamp) ||
-    (String(v.cmd || "").indexOf("SUPER_CHAT_MESSAGE") === 0 ? eventTimestamp(data.start_time) : 0);
+  const timestamp = eventTimestamp(data.timestamp) || eventTimestamp(v.data?.timestamp);
+  if (timestamp) return timestamp;
+  if (String(v.cmd || "").startsWith("SUPER_CHAT_MESSAGE")) return eventTimestamp(data.start_time);
+  if (v.cmd === "GUARD_BUY" || v.cmd === "USER_TOAST_MSG" || v.cmd === "USER_TOAST_MSG_V2") {
+    return eventTimestamp(data.start_time) || eventTimestamp(data.guard_info?.start_time) ||
+      eventTimestamp(v.data?.start_time) || eventTimestamp(v.data?.guard_info?.start_time);
+  }
+  return 0;
 }
 
 function stableEventId(value) {
@@ -262,7 +269,7 @@ function newRecorderState(uid, roomId, uname) {
     guardCounts: { governor: 0, commander: 0, captain: 0 }, // 开通人次
     guardInfos: { governor: {}, commander: {}, captain: {} }, // uid -> { n, f, m }（月数，重复开通累加）
     guardPersons: {},        // uid -> true（大航海互动曲线人数）
-    guardSeen: {},           // 上舰去重：uid:guardLevel:start_time -> 首次见到的时间戳
+    guardSeen: {},           // uid:等级:开始时间 -> 首见时间和待补全的月数信息
     hashToUid: {},           // 弹幕 user_hash -> uid（从可识别弹幕学习，用于归并隐私弹幕）
     hashRank: {},            // uid 未知的隐私弹幕：user_hash -> { n: 打码昵称, c: 条数 }
     diagrams: { danmu: [], box: [], gift: [], sc: [], guard: [] }, // [ts, weight]
@@ -366,11 +373,9 @@ function buildLiveReportMessage(template, vars, reportBase64) {
   var roomId = String(vars.roomId || "");
   var duration = String(vars.duration || "");
 
+  const values = { name, roomId, duration };
   function replaceText(str) {
-    return str
-      .split("{{name}}").join(name)
-      .split("{{roomId}}").join(roomId)
-      .split("{{duration}}").join(duration);
+    return str.replace(/\{\{(name|roomId|duration)\}\}/g, (_, key) => values[key]);
   }
 
   var marker = "{{report:image}}";
@@ -642,7 +647,7 @@ function buildParam(rec, opts, fallbackFace) {
 // 模块主体
 // ===========================================================================
 
-function createLiveReportModule(onebotClient, getConfig, hub) {
+function createLiveReportModule(onebotClient, getConfig, hub, resolveViewer) {
   // 支持注入配置读取器（测试隔离），缺省读取真实配置
   var configLoader = typeof getConfig === "function" ? getConfig : loadConfig;
   var recorders = Object.create(null); // uid -> Recorder
@@ -673,10 +678,7 @@ function createLiveReportModule(onebotClient, getConfig, hub) {
     for (var i = 0; i < rooms.length; i++) {
       var room = rooms[i];
       if (!isReportEnabled(room, config)) continue;
-      var match = false;
-      if (room.roomId && session.aliases.has(String(room.roomId))) match = true;
-      if (!match && room.uid && session.meta.uid && String(room.uid) === String(session.meta.uid)) match = true;
-      if (match) out.push(room);
+      if (matchesRoom(room, session)) out.push(room);
     }
     return out;
   }
@@ -1016,7 +1018,7 @@ function createLiveReportModule(onebotClient, getConfig, hub) {
     }
     if (userInfo && typeof userInfo === "object") {
       if (!uid) uid = safeNumber(userInfo.uid, 0);
-      if (!uname) uname = String(userInfo.uname || "");
+      if (!uname) uname = String(userInfo.uname || userInfo.name || userInfo.base?.name || "");
       if (!face) face = String(userInfo.face || "");
     }
     if (data) {
@@ -1159,11 +1161,12 @@ function createLiveReportModule(onebotClient, getConfig, hub) {
     var tid = stableEventId(data.tid);
     var giftKey = tid ? "gift:" + tid + ":" + (data.giftId || data.gift_id || "") +
       ":" + num + ":" + (data.timestamp || "") : "";
-    if (duplicateEvent(rec, giftKey)) {
+    const isDuplicate = () => {
+      if (!duplicateEvent(rec, giftKey)) return false;
       countGift(rec, "duplicate");
-      return;
-    }
-    var user = extractUser(rec, data, data.sender_uinfo, null);
+      return true;
+    };
+    var user = extractUser(rec, data, data.sender_uinfo, data.user_info);
     if (!user.uid) {
       countGift(rec, "missingUid");
       console.warn("[直播报告] 礼物事件缺少发送者 UID：仍计入金额，跳过送礼人数和排行");
@@ -1174,6 +1177,7 @@ function createLiveReportModule(onebotClient, getConfig, hub) {
     var giftName = String(data.giftName || data.gift_name || "") || "未知礼物";
 
     if (isBlindBox(data)) {
+      if (isDuplicate()) return;
       countGift(rec, "blind");
       // 盲盒：数量统计 + 盈亏。内含价格字段缺失时不计盈亏（盈亏贡献为 0，
       // 避免把整笔实付金额记成虚构的"全额亏损"），只统计数量。
@@ -1231,6 +1235,8 @@ function createLiveReportModule(onebotClient, getConfig, hub) {
       console.warn("[直播报告] 金瓜子礼物金额缺失，未计入收益（礼物 " + giftName + " ×" + num + "）");
       return;
     }
+    // 不完整包不能抢占交易标识。明确的免费礼物仍然要去重。
+    if (isDuplicate()) return;
     if (coin === 0) {
       countGift(rec, "zeroValue");
       return;
@@ -1311,19 +1317,19 @@ function createLiveReportModule(onebotClient, getConfig, hub) {
     var user = extractUser(rec, data, data.sender_uinfo, data.user_info);
     if (!user.uid) return;
     var st = rec.state;
+    const price = giftCoinAmount(data.price);
+    if (!price) return;
     // SUPER_CHAT_MESSAGE 与 SUPER_CHAT_MESSAGE_JPN 是同一条 SC 的两条推送，
     // 按 data.id 短窗口去重，否则 SC 收益与排行会整体翻倍
     var nowMs = Date.now();
     for (var sk in st.scSeen) {
       if (nowMs - st.scSeen[sk] > SC_DEDUP_MS) delete st.scSeen[sk];
     }
-    var scId = data.id != null ? String(data.id) : "";
+    var scId = stableEventId(data.id);
     if (scId) {
       if (st.scSeen[scId]) return;
       st.scSeen[scId] = nowMs;
     }
-    var price = Math.max(0, safeNumber(data.price, 0)); // 人民币
-    if (price <= 0) return;
     st.scProfit += price;
     st.scPersons[user.uid] = true;
     rec.bumpRank(st.scRank, user.uid, user.uname, rec.face(user.uid), price);
@@ -1334,49 +1340,71 @@ function createLiveReportModule(onebotClient, getConfig, hub) {
   }
 
   function handleGuardBuy(rec, v) {
-    var d = (v.data != null) ? v.data : {};
-    if (v.cmd === "USER_TOAST_MSG_V2" && d.data && typeof d.data === "object") d = d.data;
-    var guardLevel = (d.guard_level != null) ? d.guard_level : (d.guard_info && d.guard_info.guard_level);
-    if (guardLevel !== 1 && guardLevel !== 2 && guardLevel !== 3) return;
-    var user = extractUser(rec, d, d.sender_uinfo, null);
-    if (!user.uid) return;
-    // 月数来源：GUARD_BUY/USER_TOAST_MSG 的 num；V2 无 num 时在 guard_info.num 或 pay_info.num
-    var monthsRaw = (d.num != null) ? d.num :
-      (d.guard_info && d.guard_info.num != null) ? d.guard_info.num :
-      (d.pay_info && d.pay_info.num != null) ? d.pay_info.num : 1;
-    var months = Math.max(1, Math.round(safeNumber(monthsRaw, 1)));
-    var startTs = (d.start_time != null) ? d.start_time :
-      ((d.guard_info && d.guard_info.start_time != null) ? d.guard_info.start_time : 0);
-    var st = rec.state;
-
-    // 同一次开通/续费会同时触发 GUARD_BUY、USER_TOAST_MSG、USER_TOAST_MSG_V2 三条事件
-    //（三者携带相同的 uid / guard_level / start_time），短窗口去重避免统计翻倍
-    var nowMs = Date.now();
-    for (var sk in st.guardSeen) {
-      if (nowMs - st.guardSeen[sk] > GUARD_DEDUP_MS) delete st.guardSeen[sk];
+    const parsed = parseGuard(v);
+    if (!parsed?.event.uid) return;
+    const { uid, guardLevel, username, num, startTime } = parsed.event;
+    const st = rec.state;
+    if (username) resolveViewer?.(parsed.event, st.roomId);
+    const tier = GUARD_TIER_FIELD[guardLevel];
+    const now = Date.now();
+    const prefix = uid + ":" + guardLevel + ":";
+    const key = prefix + startTime;
+    let match;
+    // 精确时间沿用 5 分钟去重。任一包缺时间时只在同一个短窗口内合并。
+    for (const [other, saved] of Object.entries(st.guardSeen)) {
+      const at = typeof saved === "number" ? saved : saved?.at; // 兼容旧快照
+      if (!Number.isFinite(at) || now - at > GUARD_DEDUP_MS) {
+        delete st.guardSeen[other];
+        continue;
+      }
+      if (!other.startsWith(prefix)) continue;
+      const time = Number(other.slice(prefix.length)) || 0;
+      if (time === startTime && time) match = other;
+      else if (match !== key && (!time || !startTime) && now - at <= MATCH_WINDOW) match = other;
     }
-    var seenKey = user.uid + ":" + guardLevel + ":" +
-      (startTs ? startTs : "w" + Math.floor(nowMs / GUARD_DEDUP_MS));
-    if (st.guardSeen[seenKey]) return;
-    st.guardSeen[seenKey] = nowMs;
-
-    var tier = GUARD_TIER_FIELD[guardLevel];
-    st.guardCounts[tier] += 1;
-    st.guardPersons[user.uid] = true;
-    var infoEntry = st.guardInfos[tier][user.uid];
-    if (infoEntry) {
-      // 同一场直播内重复开通/续费：月数累加（与原版 StarBot 行为一致）
-      infoEntry.m += months;
-      if (user.uname) infoEntry.n = user.uname;
-      if (!infoEntry.f && rec.face(user.uid)) infoEntry.f = rec.face(user.uid);
-    } else {
-      st.guardInfos[tier][user.uid] = { n: user.uname || ("UID " + user.uid), f: rec.face(user.uid), m: months };
+    rec.rememberFace(uid, parsed.face);
+    let entry = st.guardInfos[tier][uid];
+    if (match) {
+      const saved = st.guardSeen[match];
+      if (startTime && match !== key) {
+        st.guardSeen[key] = saved;
+        delete st.guardSeen[match];
+      }
+      if (!entry) return;
+      if (username && (!entry.n || entry.n === "未知用户" || entry.n === "UID " + uid)) entry.n = username;
+      entry.f ||= rec.face(uid);
+      // 首包没有月数时已暂计 1 个月。后续明确的数值仅补差额。
+      if (parsed.hasMonths && typeof saved === "object" && saved.missingMonths) {
+        entry.m += num - 1;
+        const point = st.diagrams.guard[saved.index];
+        if (point) point[1] = num;
+        saved.missingMonths = false;
+      }
+      rec.touch();
+      return;
     }
-    rec.pushDiagram(st.diagrams.guard, rec.eventTs, months, LIMITS.diagram);
+    st.guardSeen[key] = { at: now, missingMonths: !parsed.hasMonths, index: st.diagrams.guard.length };
+    st.guardCounts[tier]++;
+    st.guardPersons[uid] = true;
+    if (!entry) entry = st.guardInfos[tier][uid] = { n: "UID " + uid, f: "", m: 0 };
+    entry.m += num;
+    if (username) entry.n = username;
+    else if (resolveViewer && entry.n === "UID " + uid) {
+      resolveViewer(parsed.event, st.roomId).then(profile => {
+        // 快速重开后旧场次的请求不得写到新场次。
+        if (!profile || st.guardInfos[tier][uid] !== entry || entry.n !== "UID " + uid) return;
+        entry.n = profile.username;
+        rec.rememberFace(uid, profile.face);
+        entry.f ||= rec.face(uid);
+        rec.touch();
+      });
+    }
+    entry.f ||= rec.face(uid);
+    rec.pushDiagram(st.diagrams.guard, rec.eventTs, num, LIMITS.diagram);
     rec.touch();
-    logLiveEvent(rec, "上舰 " + displayName(user.uid, user.uname) + "：" +
-      GUARD_LEVEL_NAME[guardLevel] + " ×" + months + " 个月（本场" +
-      GUARD_LEVEL_NAME[guardLevel] + " " + st.guardCounts[tier] + " 人次）");
+    logLiveEvent(rec, "上舰 " + displayName(uid, username) + "：" +
+      GUARD_NAME[guardLevel] + " ×" + num + " 个月（本场" +
+      GUARD_NAME[guardLevel] + " " + st.guardCounts[tier] + " 人次）");
   }
 
   // ---- param 构建 / 报告生成 ----

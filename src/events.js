@@ -9,7 +9,9 @@
  * 未单独设置时跟随全局配置。@回复 与 戳一戳 各自有冷却时间，防止刷屏。
  */
 
+const { isDeepStrictEqual } = require("node:util");
 const { roomSetting, DEFAULT_AI_LIVE_STATUS_TEMPLATE, DEFAULT_AI_DYNAMIC_TEMPLATE, DEFAULT_TODAY_MEAL_TEMPLATE, DEFAULT_TODAY_DRINK_TEMPLATE } = require("./config");
+const { bindingKey } = require("./room-match");
 const { getAiReply, getAiImageContent, AI_FALLBACK_REPLY } = require("./ai");
 const { getRoomInfo, getRoomInfoByUid, resolveUidByRoomId } = require("./bilibili");
 const { getStreamerName, resolveStreamerName } = require("./streamer-name");
@@ -19,7 +21,8 @@ const { DRINKS, isTodayDrinkCommand, getTodayDrinkReply } = require("./today-dri
 const { qqId, messageId, senderIdentity, messageText, buildUserContent, createConversationStore } = require("./ai-conversation");
 const { createModerator } = require("./moderation");
 const { isRoomAdmin, parseAdminCommand } = require("./admin-commands");
-const { allowedQQText, allowedQQImage } = require("./qq-content");
+const { allowedQQText, allowedQQImage, dynamicPreviewBody } = require("./qq-content");
+const { getForwardOpts, originalContent, originalText } = require("./dynamic-content");
 
 function normalizeText(value) {
   return String(value || "")
@@ -138,11 +141,18 @@ function renderStatusQueryTemplate(template, values, fallback) {
   return text || fallback;
 }
 
+function replyText(reply) {
+  return typeof reply === "string" ? reply : (reply.text || "") + (reply.afterImageText || "");
+}
+
 async function getLiveStatusReply(room, config) {
   var info;
   // 有房间号时优先使用房间接口；它能正确区分未开播、直播和轮播。
   if (room.roomId) {
     info = await getRoomInfo(room.roomId);
+    if (room.uid && info.uid && String(info.uid) !== String(room.uid)) {
+      info = await getRoomInfoByUid(room.uid);
+    }
   } else if (room.uid) {
     info = await getRoomInfoByUid(room.uid);
   } else {
@@ -190,7 +200,25 @@ async function getLatestContentReply(room, config, dynamicsMonitor, options) {
     };
   }
 
-  var dynamic = result.dynamic;
+  const dynamic = result.dynamic;
+  const isDynamicQuery = methodName === "getLatestDynamic";
+  const template = roomSetting(room, "aiDynamicTemplate", config) || DEFAULT_AI_DYNAMIC_TEMPLATE;
+  const name = isDynamicQuery && template === DEFAULT_AI_DYNAMIC_TEMPLATE
+    ? "" : await resolveStreamerName(room, config, { uid });
+  const context = { name, isDynamicQuery, contentName };
+  const reply = renderContentReply(dynamic, room, config, context);
+  if (!isDynamicQuery || dynamic.type !== "DYNAMIC_TYPE_FORWARD") return reply;
+  return {
+    ...reply,
+    // 使用同一条动态重新渲染，既不重复请求 B 站，也不误拦没有引用内容的自定义模板。
+    stillAllowed(target, latest) {
+      return roomSetting(target, "aiDynamicQueryEnabled", latest) === true &&
+        isDeepStrictEqual(reply, renderContentReply(dynamic, target, latest, context));
+    }
+  };
+}
+
+function renderContentReply(dynamic, room, config, { name, isDynamicQuery, contentName }) {
   var typeLabels = {
     DYNAMIC_TYPE_DRAW: "图文动态",
     DYNAMIC_TYPE_WORD: "文字动态",
@@ -201,31 +229,45 @@ async function getLatestContentReply(room, config, dynamicsMonitor, options) {
     DYNAMIC_TYPE_ARTICLE: "专栏",
     DYNAMIC_TYPE_MUSIC: "音乐动态"
   };
-  var summary = briefText(dynamic.text, 300);
+  var summary = isDynamicQuery ? dynamicPreviewBody(dynamic.text) : briefText(dynamic.text, 300);
+  const forward = isDynamicQuery && dynamic.type === "DYNAMIC_TYPE_FORWARD";
+  const opts = forward && getForwardOpts(room, config);
+  const original = forward && originalContent(dynamic, opts);
+  if (forward) {
+    summary = [opts.text && summary, originalText(original)].filter(Boolean).join("\n\n");
+  }
   // 视频标题通常在 text，简介单独位于 desc；两者都给状态模板，信息更完整。
-  if (dynamic.type === "DYNAMIC_TYPE_AV" && dynamic.desc) {
-    var description = briefText(dynamic.desc, 300);
-    if (description) summary += (summary ? "\n" : "") + description;
+  if (dynamic.type === "DYNAMIC_TYPE_AV") {
+    for (const field of new Set([dynamic.title, dynamic.desc])) {
+      if (!field || field === dynamic.text) continue;
+      const line = isDynamicQuery ? dynamicPreviewBody(field) : briefText(field, 300);
+      if (line) summary += (summary ? "\n" : "") + line;
+    }
   }
   var link = dynamic.bvid
     ? "https://www.bilibili.com/video/" + dynamic.bvid
     : "https://t.bilibili.com/" + encodeURIComponent(String(dynamic.id || ""));
-  var name = await resolveStreamerName(room, config, { uid: uid });
-  var type = typeLabels[dynamic.type] || "动态";
   var time = briefText(dynamic.time, 80);
   var template = roomSetting(room, "aiDynamicTemplate", config) || DEFAULT_AI_DYNAMIC_TEMPLATE;
-  return {
-    text: renderStatusQueryTemplate(template, {
+  var reply = { imageUrl: original?.pic || (forward && !opts.pic ? "" : dynamic.pic || "") };
+  if (isDynamicQuery && template === DEFAULT_AI_DYNAMIC_TEMPLATE) {
+    reply.text = [summary || (forward ? "主播转发了动态" : "暂无正文"), time].filter(Boolean).join("\n");
+    reply.afterImageText = "\n在 B 站查看：" + link;
+  } else {
+    var type = typeLabels[dynamic.type] || "动态";
+    reply.text = renderStatusQueryTemplate(template, {
       name: name,
       type: type,
       time: time,
       text: summary,
       url: link,
       id: String(dynamic.id || "")
-    }, name + " 的最新" + type + (summary ? "\n" + summary : "") + "\n链接：" + link),
-    // pic 已在 bilibili.js 中校验为 B 站 HTTPS CDN 地址，交由 OneBot 服务 下载发送。
-    imageUrl: dynamic.pic || ""
-  };
+    }, name + " 的最新" + type + (summary ? "\n" + summary : "") + "\n链接：" + link);
+  }
+  if (!allowedQQText(replyText(reply), roomSetting(room, "moderationBlockedWords", config))) {
+    return { text: "查看" + contentName + "\n" + link, imageUrl: original ? "" : reply.imageUrl };
+  }
+  return reply;
 }
 
 function getLatestDynamicReply(room, config, dynamicsMonitor) {
@@ -243,13 +285,11 @@ function getLatestVideoReply(room, config, dynamicsMonitor) {
 }
 
 function getMonitoringReply(text, room, config, dynamicsMonitor) {
-  if (roomSetting(room, "aiStatusQueryEnabled", config) !== true) return Promise.resolve(null);
-  var wantsLive = isLiveStatusQuery(text);
-  var wantsVideo = roomSetting(room, "aiVideoQueryEnabled", config) === true && isLatestVideoQuery(text);
-  var wantsDynamic = roomSetting(room, "aiDynamicQueryEnabled", config) === true && isLatestDynamicQuery(text);
+  var wantsLive = roomSetting(room, "aiStatusQueryEnabled", config) === true && isLiveStatusQuery(text);
+  var wantsVideo = isLatestVideoQuery(text);
   // “视频投稿”也是一种动态，但用户明确提到投稿时只回答最新投稿，
   // 不额外混入最新图文动态。
-  if (wantsVideo) wantsDynamic = false;
+  var wantsDynamic = !wantsVideo && isLatestDynamicQuery(text);
   if (!wantsLive && !wantsDynamic && !wantsVideo) return Promise.resolve(null);
 
   var tasks = [];
@@ -261,25 +301,36 @@ function getMonitoringReply(text, room, config, dynamicsMonitor) {
     }));
   }
   if (wantsDynamic) {
-    tasks.push(getLatestDynamicReply(room, config, dynamicsMonitor).catch(function () {
-      return { text: "暂时无法获取" + getStreamerName(room, config) + "的最新动态，请稍后再试。", imageUrl: "" };
-    }));
+    if (roomSetting(room, "aiDynamicQueryEnabled", config) === true) {
+      tasks.push(getLatestDynamicReply(room, config, dynamicsMonitor).catch(function () {
+        return { text: "暂时无法获取" + getStreamerName(room, config) + "的最新动态，请稍后再试。", imageUrl: "" };
+      }));
+    } else {
+      tasks.push({ text: "该群未开启最新动态查询。" });
+    }
   }
   if (wantsVideo) {
-    tasks.push(getLatestVideoReply(room, config, dynamicsMonitor).catch(function () {
-      return { text: "暂时无法获取" + getStreamerName(room, config) + "的最新视频投稿，请稍后再试。", imageUrl: "" };
-    }));
+    if (roomSetting(room, "aiVideoQueryEnabled", config) === true) {
+      tasks.push(getLatestVideoReply(room, config, dynamicsMonitor).catch(function () {
+        return { text: "暂时无法获取" + getStreamerName(room, config) + "的最新视频投稿，请稍后再试。", imageUrl: "" };
+      }));
+    } else {
+      tasks.push({ text: "该群未开启最新投稿查询。" });
+    }
   }
   return Promise.all(tasks).then(function (replies) {
     var texts = [];
     var imageUrl = "";
+    var afterImageText = "";
     for (var i = 0; i < replies.length; i++) {
       var reply = replies[i] || {};
       if (reply.text) texts.push(reply.text);
       // 一条 OneBot 回复只附带第一张图片；目前一项查询也只有一张首图/封面。
       if (!imageUrl && reply.imageUrl) imageUrl = reply.imageUrl;
+      if (reply.afterImageText) afterImageText = reply.afterImageText;
     }
-    return { text: texts.join("\n\n"), imageUrl: imageUrl };
+    return { text: texts.join("\n\n"), imageUrl: imageUrl, afterImageText: afterImageText,
+      stillAllowed: (target, latest) => replies.every(item => !item.stillAllowed || item.stillAllowed(target, latest)) };
   });
 }
 
@@ -455,16 +506,17 @@ function createEventHandler(onebotClient, getConfig, dynamicsMonitor, saveRuntim
       segments.push({ type: "reply", data: { id: messageId } });
     }
     segments.push({ type: "text", data: { text: text } });
-    // 原创餐食插画使用 OneBot 服务 支持的 base64:// 文件资源；其他既有回复继续使用 URL。
+    // OneBot 的发图字段 file 支持 base64:// 和远程图片地址。
     if (imageFile) {
       segments.push({ type: "image", data: { file: imageFile, summary: imageSummary || "配图" } });
     } else if (imageUrl) {
-      segments.push({ type: "image", data: { url: imageUrl } });
+      segments.push({ type: "image", data: metadata?.source === "monitor-reply" ? { file: imageUrl } : { url: imageUrl } });
     }
+    if (reply.afterImageText) segments.push({ type: "text", data: { text: reply.afterImageText } });
     return onebotClient.sendGroupMsg(gid, segments, metadata)
       .then(function (result) {
         if (result?.duplicate) return false;
-        if (result && result.message_id != null) conversations.cacheMessage(gid, result.message_id, text, true);
+        if (result && result.message_id != null) conversations.cacheMessage(gid, result.message_id, replyText(reply), true);
         return true;
       })
       .catch(function () {
@@ -494,10 +546,13 @@ function createEventHandler(onebotClient, getConfig, dynamicsMonitor, saveRuntim
           allowed: function () {
             var latest = getConfig();
             var target = findRoomByGroup(latest, gid);
-            if (!target) return false;
-            if ((source === "ai" || source === "monitor-reply") &&
-                (!allowedQQText(reply.text || reply, roomSetting(target, "moderationBlockedWords", latest)) ||
-                 reply.imageUrl && !allowedQQImage(reply.imageUrl))) return false;
+            if (!target || bindingKey(target) !== expectedBinding) return false;
+            var blockedWords = roomSetting(target, "moderationBlockedWords", latest);
+            if (reply.stillAllowed && !reply.stillAllowed(target, latest)) return false;
+            if (source === "ai" || source === "monitor-reply") {
+              if (!allowedQQText(replyText(reply), blockedWords) ||
+                  (reply.imageUrl && !allowedQQImage(reply.imageUrl))) return false;
+            }
             var aiEnabled = roomSetting(target, "aiEnabled", latest) === true;
             if (source === "poke") return aiEnabled && target.settings?.aiPokeEnabled === true;
             if (anchorWithoutMention && (!aiEnabled || target.settings?.aiAnchorAutoReply !== true ||
@@ -512,6 +567,7 @@ function createEventHandler(onebotClient, getConfig, dynamicsMonitor, saveRuntim
       // 找到该群对应的监听对象（QQ 群唯一）
       var room = findRoomByGroup(config, gid);
       if (!room) return Promise.resolve();
+      const expectedBinding = bindingKey(room);
       var cooldownSec = roomSetting(room, "aiCooldownSec", config);
       var atReplyText = roomSetting(room, "aiAtReply", config);
       var pokeReplyText = roomSetting(room, "aiPokeReply", config);
@@ -546,7 +602,7 @@ function createEventHandler(onebotClient, getConfig, dynamicsMonitor, saveRuntim
           // mutation so a synchronous draw cannot write an older permission list.
           config = getConfig();
           room = findRoomByGroup(config, gid);
-          if (!room) return;
+          if (!room || bindingKey(room) !== expectedBinding) return;
           cooldownSec = roomSetting(room, "aiCooldownSec", config);
           atReplyText = roomSetting(room, "aiAtReply", config);
           var aiEnabled = roomSetting(room, "aiEnabled", config) === true;
@@ -627,8 +683,8 @@ function createEventHandler(onebotClient, getConfig, dynamicsMonitor, saveRuntim
           // 直播状态、最新动态和视频投稿必须由实时数据回答，不能交由 AI 猜测。
           return getMonitoringReply(userText, room, config, dynamicsMonitor).then(function (monitoringReply) {
             if (monitoringReply) {
-              if (!allowedQQText(monitoringReply.text || monitoringReply, roomSetting(room, "moderationBlockedWords", config))) {
-                if (atMe || quotedCache?.bot) return replyToEvent(AI_FALLBACK_REPLY, replyMessageId, "monitor-reply");
+              if (!allowedQQText(replyText(monitoringReply), roomSetting(room, "moderationBlockedWords", config))) {
+                if (atMe || quotedCache?.bot) return replyToEvent("查询结果含有该群限制发送的内容。", replyMessageId, "monitor-reply");
                 return;
               }
               if (monitoringReply.imageUrl && !allowedQQImage(monitoringReply.imageUrl)) {

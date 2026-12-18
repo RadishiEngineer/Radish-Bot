@@ -123,7 +123,8 @@ function isSafeImageUrl(value) {
 
 function renderReplyTemplate(template, item) {
   var content = typeof template === "string" && template.trim() ? template : DEFAULT_REPLY_TEMPLATE;
-  return (content.replace(/\{\{drinkName\}\}/g, item.name).replace(/\{\{drink\}\}/g, item.name).slice(0, 2000).trim() || DEFAULT_REPLY_TEMPLATE.replace(/\{\{drinkName\}\}/g, item.name));
+  const render = value => value.replace(/\{\{(drinkName|drink)\}\}/g, () => item.name);
+  return render(content).slice(0, 2000).trim() || render(DEFAULT_REPLY_TEMPLATE);
 }
 
 function getTodayDrinkReply(text, random, template, itemIndex, choicesOverride) {

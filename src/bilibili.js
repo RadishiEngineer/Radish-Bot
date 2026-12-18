@@ -149,6 +149,10 @@ function fetchJson(url, extraHeaders) {
       // 库的选项，此处传了也无效果）；下方 3xx 分支显式拒绝，才是真正的防护
       maxRedirects: 0
     }, function (res) {
+      res.on("error", () => reject(new Error("B站响应中断")));
+      res.on("close", () => {
+        if (!res.complete) reject(new Error("B站响应中断"));
+      });
       // 收到 3xx 重定向响应：一律拒绝（B站 API 正常不应重定向；
       // 跟随重定向会带来被引向内网地址的 SSRF 风险）
       if (res.statusCode >= 300 && res.statusCode < 400) {
@@ -191,7 +195,7 @@ function fetchJson(url, extraHeaders) {
           resolve(json);
         } catch (e) {
           if (isError) {
-            reject(new Error("请求失败"));
+            reject(new Error("请求失败，B 站返回 HTTP " + res.statusCode));
           } else {
             reject(new Error("JSON 解析失败"));
           }
@@ -208,6 +212,12 @@ function fetchJson(url, extraHeaders) {
     });
     req.end();
   });
+}
+
+function liveStatusValue(raw) {
+  if (typeof raw === "string" && /^[012]$/.test(raw.trim())) raw = Number(raw);
+  if (![0, 1, 2].includes(raw)) throw new Error("直播状态格式异常");
+  return raw;
 }
 
 /**
@@ -239,7 +249,8 @@ async function getRoomInfo(roomId) {
   }
 
   return {
-    liveStatus: info.live_status,
+    liveStatus: liveStatusValue(info.live_status),
+    roomId: /^[1-9]\d*$/.test(String(info.room_id)) ? String(info.room_id) : String(roomId),
     // 直播间当前在线人数（B站页面显示的“人气”）。未返回时统一按 0 处理，
     // 方便 WebUI 直接显示且避免将异常值透出。
     online: Math.max(0, Number(info.online) || 0),
@@ -254,7 +265,7 @@ async function getRoomInfo(roomId) {
 /**
  * 获取主播用户信息
  */
-async function getMasterInfo(uid) {
+async function getMasterInfo(uid, { requireMatchingUid = false } = {}) {
   var uidStr = String(uid || "").trim();
   if (!/^[0-9]+$/.test(uidStr) || uidStr.length > 20) {
     throw new Error("无效的主播 UID");
@@ -269,6 +280,9 @@ async function getMasterInfo(uid) {
     throw new Error("获取主播信息失败");
   }
   var info = (res.data && res.data.info) || {};
+  if (requireMatchingUid && (String(info.uid) !== uidStr || typeof info.uname !== "string")) {
+    throw new Error("公开用户资料未能核对");
+  }
   var face = normalizeBiliImageUrl(info.face || "");
 
   return {
@@ -292,8 +306,9 @@ async function getFollowerCount(uid) {
   if (!res || res.code !== 0 || !res.data) {
     throw new Error("获取粉丝数失败");
   }
-  var count = Number(res.data.follower);
-  if (!Number.isFinite(count) || count < 0 || Math.floor(count) !== count) {
+  var count = res.data.follower;
+  if (typeof count === "string" && /^\d+$/.test(count.trim())) count = Number(count);
+  if (!Number.isSafeInteger(count) || count < 0) {
     throw new Error("粉丝数格式异常");
   }
   return count;
@@ -450,6 +465,7 @@ function isRetryableError(msg) {
     msg.indexOf("请求被拦截") !== -1 ||
     msg.indexOf("请求失败") !== -1 ||
     msg.indexOf("请求超时") !== -1 ||
+    msg.indexOf("响应中断") !== -1 ||
     msg.indexOf("JSON 解析失败") !== -1 ||
     msg.indexOf("响应格式异常") !== -1;
 }
@@ -467,73 +483,84 @@ function parseDurationText(text) {
   return sec;
 }
 
-// 从动态接口响应解析出动态列表
+function dynamicText(value) {
+  let text = typeof value === "string" ? value : value?.text;
+  if (!(typeof text === "string" && text.trim()) && Array.isArray(value?.rich_text_nodes)) {
+    text = value.rich_text_nodes.map(node => node?.text || node?.orig_text || "").join("");
+  }
+  return typeof text === "string" ? text.replace(/\r\n?/g, "\n").trim() : "";
+}
+
+function firstDynamicPicture({ archive, opus, article, draw }) {
+  const sources = [
+    [archive?.cover, archive?.pic], opus?.pics, article?.covers,
+    Array.isArray(draw?.items) ? draw.items : [draw?.item]
+  ];
+  for (const list of sources) {
+    if (!Array.isArray(list)) continue;
+    for (const image of list) {
+      const src = typeof image === "string" ? image : image?.url || image?.src || image?.img_src || image?.pictures?.[0]?.img_src;
+      const url = normalizeBiliImageUrl(src);
+      if (url) return url;
+    }
+  }
+  return "";
+}
+
+// 只提取单张卡片的展示字段。原动态不进入轮询列表，也不递归读取转发链。
+function parseDynamicCard(item) {
+  const author = item.modules?.module_author || item.module_author || {};
+  const mods = item.modules?.module_dynamic || item.module_dynamic || item;
+  const major = mods.major || {};
+  const { opus, archive, article } = major;
+  let text = dynamicText(mods.desc);
+  if (!text && opus) text = [dynamicText(opus.title), dynamicText(opus.summary)].filter(Boolean).join("\n");
+  if (!text && archive) text = dynamicText(archive.title);
+  if (!text && article) text = [dynamicText(article.title), dynamicText(article.desc)].filter(Boolean).join("\n");
+  if (item.type === "DYNAMIC_TYPE_FORWARD") {
+    // 分开 B 站引用中的双斜线和昵称，避免把整段评论当成协议相对链接。
+    text = text.replace(/(?<![:/])\/\/@(?=[\p{L}\p{N}_-]{1,64}[:：])/gu, "// @");
+  }
+  const dyn = {
+    id: String(item.id_str || ""),
+    type: String(item.type || ""),
+    text,
+    pic: firstDynamicPicture(major),
+    time: String(author.pub_time || ""),
+    ts: Number(author.pub_ts) || 0
+  };
+  if (archive) {
+    const title = dynamicText(archive.title);
+    if (title && title !== dyn.text) dyn.title = title;
+    if (archive.bvid) dyn.bvid = String(archive.bvid);
+    if (archive.desc) dyn.desc = dynamicText(archive.desc);
+    const duration = parseDurationText(archive.duration_text);
+    if (duration > 0) dyn.duration = duration;
+  }
+  return dyn;
+}
+
+function parseOriginal(item) {
+  // feed/space 把 orig 放在转发卡片顶层，兼容旧响应中只有 orig.desc 的情况。
+  const orig = item.orig ?? item.modules?.module_dynamic?.orig;
+  const major = (orig?.modules?.module_dynamic || orig?.module_dynamic || orig)?.major;
+  if (!orig || orig.visible === false || orig.type === "DYNAMIC_TYPE_NONE" ||
+      major?.type === "MAJOR_TYPE_NONE" || major?.none) return null;
+
+  const card = parseDynamicCard(orig);
+  card.author = dynamicText(orig.modules?.module_author?.name || orig.module_author?.name);
+  // 中间层仅有作者和跳转地址时也可展示，不继续追溯下一层。
+  const hasLink = /^BV[a-zA-Z0-9]+$/.test(card.bvid) || (card.author && /^[1-9]\d{0,19}$/.test(card.id));
+  return card.text || card.pic || card.desc || hasLink ? card : null;
+}
+
 function parseDynamicsResponse(res) {
-  var items = (res.data && Array.isArray(res.data.items)) ? res.data.items : [];
-  var result = [];
-  for (var i = 0; i < items.length; i++) {
-    var it = items[i];
-    if (!it || !it.id_str) continue;
-    var mods = (it.modules && it.modules.module_dynamic) || {};
-    var major = mods.major || {};
-
-    // ===== 提取动态正文文本（优先完整内容） =====
-    var text = "";
-    // 1) 描述文本（文字动态 / 转发动态的描述）
-    if (mods.desc && mods.desc.text) text = String(mods.desc.text);
-    // 2) 图文动态：opus.summary 是对象 { text, rich_text_nodes }
-    if (!text && major.opus) {
-      var opusTitle = (major.opus.title && String(major.opus.title).trim()) || "";
-      var opusSum = "";
-      if (major.opus.summary) {
-        if (typeof major.opus.summary === "string") opusSum = major.opus.summary;
-        else if (typeof major.opus.summary === "object" && major.opus.summary.text) opusSum = String(major.opus.summary.text);
-      }
-      text = opusTitle ? (opusTitle + (opusSum ? "\n" + opusSum : "")) : opusSum;
-    }
-    // 3) 视频动态：archive.title
-    if (!text && major.archive && major.archive.title) {
-      text = String(major.archive.title);
-    }
-    // 4) 转发动态：取被转发内容
-    if (!text && mods.orig && mods.orig.desc && mods.orig.desc.text) {
-      text = String(mods.orig.desc.text);
-    }
-    text = (text || "").replace(/\s+/g, " ").trim();
-
-    // ===== 提取首图 =====
-    var pic = "";
-    // 视频投稿：封面字段是 archive.cover（旧接口可能用 pic）
-    if (major.archive && (major.archive.cover || major.archive.pic)) {
-      pic = major.archive.cover || major.archive.pic;
-    } else if (major.opus && major.opus.pics && major.opus.pics[0]) pic = major.opus.pics[0].url; // 图文(opus)
-    else if (major.draw) {
-      // 兼容两种结构：draw.items[]（新）与 draw.item（旧）
-      var drawItems = Array.isArray(major.draw.items) ? major.draw.items : (major.draw.item ? [major.draw.item] : []);
-      for (var dk = 0; dk < drawItems.length; dk++) {
-        var drawPics = drawItems[dk] && drawItems[dk].pictures;
-        if (drawPics && drawPics[0] && drawPics[0].img_src) { pic = drawPics[0].img_src; break; }
-      }
-    }
-    pic = normalizeBiliImageUrl(pic);
-
-    var author = (it.modules && it.modules.module_author) || {};
-    var dyn = {
-      id: String(it.id_str),
-      type: String(it.type || ""),
-      text: text,
-      pic: pic,
-      time: String(author.pub_time || ""),
-      ts: Number(author.pub_ts) || 0   // 发布时间 Unix 时间戳（秒），用于 24 小时过滤
-    };
-    // ===== 视频投稿（DYNAMIC_TYPE_AV）：提取 BV 号、简介、时长，供"投稿转发"使用 =====
-    if (major.archive) {
-      if (major.archive.bvid) dyn.bvid = String(major.archive.bvid);
-      if (major.archive.desc) dyn.desc = String(major.archive.desc).replace(/\s+/g, " ").trim();
-      // 时长字段是 duration_text（如 "01:06" 或 "1:02:05"），解析为秒
-      var dur = parseDurationText(major.archive.duration_text);
-      if (dur > 0) dyn.duration = dur;   // 秒
-    }
+  const items = Array.isArray(res.data?.items) ? res.data.items : [];
+  const result = [];
+  for (const item of items) {
+    if (!item?.id_str) continue;
+    const dyn = parseDynamicCard(item);
+    if (dyn.type === "DYNAMIC_TYPE_FORWARD") dyn.original = parseOriginal(item);
     result.push(dyn);
   }
   return result;
@@ -629,7 +656,7 @@ async function getRoomInfoByUid(uid) {
   if (cover && !isBiliUrl(cover)) {
     cover = "";
   }
-  var liveStatus = Number(data.liveStatus) || 0;
+  var liveStatus = liveStatusValue(data.liveStatus);
 
   // 重要：getRoomInfoOld 在主播"未开播"（liveStatus=0）时返回的 title 是
   // 用户空间标题（如"XXX的投稿视频"），不是直播间标题。

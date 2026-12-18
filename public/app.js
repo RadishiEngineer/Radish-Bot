@@ -126,7 +126,7 @@ var LIVE_STATUS_MAP = {
 };
 
 // ===== 全局状态 =====
-var currentConfig = { moderationEnabled: false, moderationOcrEnabled: true, moderationOcrMinConfidence: 0.8, moderationAiFallbackEnabled: true, moderationBlockedWords: [], moderationWarningTemplate: "", moderationWarningCooldownSec: 10, rooms: [], atAllLive: false, atAllOffline: false, enabled: true, liveNotify: true, offlineNotify: false, aiEnabled: false, aiAtReply: "", aiPokeReply: "", aiRolePrompt: "", aiCooldownSec: 60, todayMealEnabled: true, todayMealCooldownSec: 3, todayMealTemplate: "", todayMealMenus: {}, todayMealArtStyles: [], todayDrinkEnabled: true, todayDrinkCooldownSec: 3, todayDrinkTemplate: "", todayDrinkMenus: [], todayDrinkArtStyles: [], followerChampagneEnabled: false, followerChampagneStep: 100, followerChampagneTemplate: "", followerMilestones: [], followerMilestoneTemplate: "", followerBoardEnabled: false, followerBoardTemplate: "", followerBoardPositiveTemplate: "", followerBoardNegativeTemplate: "", aiRules: [], aiStatusQueryEnabled: true, aiDynamicQueryEnabled: true, aiVideoQueryEnabled: true, aiLiveStatusTemplate: "", aiDynamicTemplate: "", dynamicNotify: false, videoNotify: false, showVideoDuration: true, showVideoDesc: true, showVideoCover: true, videoCoverInline: true, showDynamicText: true, showDynamicPic: true, dynamicPicInline: true, dynamicCookieConfigured: false, dynamicIntervalSec: 60, checkInterval: 30000, aiProviderConfig: {}, liveReportOptions: {}, messageTemplate: "", offlineTemplate: "" };
+var currentConfig = { moderationEnabled: false, moderationOcrEnabled: true, moderationOcrMinConfidence: 0.8, moderationAiFallbackEnabled: true, moderationBlockedWords: [], moderationWarningTemplate: "", moderationWarningCooldownSec: 10, rooms: [], atAllLive: false, atAllOffline: false, enabled: true, liveNotify: true, offlineNotify: false, aiEnabled: false, aiAtReply: "", aiPokeReply: "", aiRolePrompt: "", aiCooldownSec: 60, todayMealEnabled: true, todayMealCooldownSec: 3, todayMealTemplate: "", todayMealMenus: {}, todayMealArtStyles: [], todayDrinkEnabled: true, todayDrinkCooldownSec: 3, todayDrinkTemplate: "", todayDrinkMenus: [], todayDrinkArtStyles: [], followerChampagneEnabled: false, followerChampagneStep: 100, followerChampagneTemplate: "", followerMilestones: [], followerMilestoneTemplate: "", followerBoardEnabled: false, followerBoardTemplate: "", followerBoardPositiveTemplate: "", followerBoardNegativeTemplate: "", aiRules: [], aiStatusQueryEnabled: true, aiDynamicQueryEnabled: true, aiVideoQueryEnabled: true, aiLiveStatusTemplate: "", aiDynamicTemplate: "", dynamicNotify: false, videoNotify: false, showVideoDuration: true, showVideoDesc: true, showVideoCover: true, videoCoverInline: true, showDynamicText: true, showDynamicPic: true, showDynamicOriginal: true, dynamicPicInline: true, dynamicCookieConfigured: false, dynamicIntervalSec: 60, checkInterval: 30000, aiProviderConfig: {}, liveReportOptions: {}, messageTemplate: "", offlineTemplate: "" };
 // 手动获取的数值只供当前页面预览使用，不能改写自动监测的通知基线。
 var fetchedFollowerCounts = Object.create(null);
 var defaultTemplate = "";
@@ -479,7 +479,7 @@ var ROOM_SETTING_FIELDS = [
   { key: "followerBoardPositiveTemplate", label: "正向变化话语", type: "textarea", group: "粉丝动态板" },
   { key: "followerBoardNegativeTemplate", label: "负向变化话语", type: "textarea", group: "粉丝动态板" },
   // ===== AI 状态查询 =====
-  { key: "aiStatusQueryEnabled", label: "启用状态查询", type: "bool", group: "AI状态查询" },
+  { key: "aiStatusQueryEnabled", label: "启用直播状态查询", type: "bool", group: "AI状态查询" },
   { key: "aiDynamicQueryEnabled", label: "启用动态查询", type: "bool", group: "AI状态查询" },
   { key: "aiVideoQueryEnabled", label: "启用投稿视频查询", type: "bool", group: "AI状态查询" },
   { key: "aiLiveStatusTemplate", label: "直播状态回复模板", type: "textarea", group: "AI状态查询" },
@@ -488,6 +488,7 @@ var ROOM_SETTING_FIELDS = [
   { key: "dynamicNotify", label: "图文动态转发", type: "bool", group: "图文动态转发" },
   { key: "showDynamicText", label: "携带动态内容", type: "bool", group: "图文动态转发" },
   { key: "showDynamicPic", label: "携带动态图片", type: "bool", group: "图文动态转发" },
+  { key: "showDynamicOriginal", label: "附带一层原动态", type: "inheritedBool", group: "图文动态转发" },
   // ===== 投稿视频转发 =====
   { key: "videoNotify", label: "投稿视频转发", type: "bool", group: "投稿视频转发" },
   { key: "showVideoDuration", label: "携带视频时长", type: "bool", group: "投稿视频转发" },
@@ -727,6 +728,7 @@ async function loadConfig() {
     document.getElementById("toggle-video-cover").checked = config.showVideoCover !== false;
     document.getElementById("toggle-dynamic-text").checked = config.showDynamicText !== false;
     document.getElementById("toggle-dynamic-pic").checked = config.showDynamicPic !== false;
+    document.getElementById("toggle-dynamic-original").checked = config.showDynamicOriginal !== false;
     document.getElementById("input-dynamic-interval").value = config.dynamicIntervalSec !== undefined ? config.dynamicIntervalSec : 60;
     updateDynamicSettingsVisibility();
     updateVideoSettingsVisibility();
@@ -1417,7 +1419,16 @@ function buildSettingsPanel(room, idx) {
     var label = document.createElement("label");
     label.textContent = field.label;
     var ctl;
-    if (field.type === "danmuTriggerMode") {
+    if (field.type === "inheritedBool") {
+      ctl = document.createElement("select");
+      ctl.className = "form-control";
+      [["", "跟随全局"], ["true", "开启"], ["false", "关闭"]].forEach(function (item) {
+        var option = document.createElement("option");
+        option.value = item[0];
+        option.textContent = item[1];
+        ctl.appendChild(option);
+      });
+    } else if (field.type === "danmuTriggerMode") {
       ctl = document.createElement("select");
       ctl.className = "form-control";
       [["all", "自由闲聊（无需触发词）"], ["keyword", "包含关键词时回复"]].forEach(function (item) {
@@ -1448,7 +1459,7 @@ function buildSettingsPanel(room, idx) {
       ctl.maxLength = 2000;
     }
     if (key === "followerChampagneStep") { ctl.min = "1"; ctl.max = "1000000000"; }
-    var value = valueFor(field);
+    var value = field.type === "inheritedBool" ? settings[key] : valueFor(field);
     ctl.value = value !== undefined && value !== null ? value : "";
     if (key === "aiAnchorQQ" || key === "adminQQs") ctl.value = String(ctl.value).replace(/,/g, "\n");
     if (key === "adminQQs") {
@@ -1860,6 +1871,7 @@ function buildSettingsPanel(room, idx) {
   dynamicSection.appendChild(dynamicOptions);
   dynamicToggle.ctl.addEventListener("change", function () { setPersonalSectionEnabled(dynamicOptions, dynamicToggle.ctl.checked); });
   setPersonalSectionEnabled(dynamicOptions, dynamicToggle.ctl.checked);
+  dynamicSection.appendChild(createField("showDynamicOriginal").element);
 
   var videoSection = createSection("投稿视频转发", "转发该主播发布的新视频投稿。");
   var videoToggle = createToggle("videoNotify", "自动向对应通知群转发", false);
@@ -2129,6 +2141,8 @@ async function saveRoomSettings(idx, fieldRows, expectedRoom) {
       var raw = fr.field.type === "bool" ? fr.ctl.checked : fr.ctl.value;
       if (fr.field.type === "bool") {
         settings[key] = !!raw;
+      } else if (fr.field.type === "inheritedBool") {
+        if (raw !== "") settings[key] = raw === "true";
       } else if (fr.field.type === "liveReportOptions") {
         settings[key] = collectLiveReportOptions(fr.ctl);
       } else if (fr.field.type === "aiRules") {
@@ -2612,6 +2626,26 @@ function renderDynamicPreview(result, container) {
   }
 
   var dyn = result.dynamic;
+  if (typeof result.text === "string") {
+    var text = document.createElement("div");
+    text.className = "preview-text";
+    text.textContent = result.text;
+    container.appendChild(text);
+    new Set([dyn.pic, dyn.original && dyn.original.pic]).forEach(function (url) {
+      if (!url) return;
+      var wrapper = document.createElement("div");
+      wrapper.className = "preview-image-wrap";
+      var image = document.createElement("img");
+      image.alt = "动态配图";
+      image.style.display = "none";
+      image.style.maxWidth = "100%";
+      image.style.maxHeight = "300px";
+      wrapper.appendChild(image);
+      container.appendChild(wrapper);
+      loadProxiedImage(image, url);
+    });
+    return;
+  }
 
   // ===== 视频投稿预览 =====
   if (dyn.type === "DYNAMIC_TYPE_AV") {
@@ -4210,7 +4244,7 @@ function updatePreviewDynamicRoomSelect(rooms) {
     for (var i = 0; i < rooms.length; i++) {
       var room = rooms[i];
       var opt = document.createElement("option");
-      opt.value = room.uid || room.roomId || "";
+      opt.value = String(i);
       opt.textContent = roomSelectLabel(room);
       select.appendChild(opt);
     }
@@ -4220,11 +4254,11 @@ function updatePreviewDynamicRoomSelect(rooms) {
 // ===== 预览监听主播的最近一条动态 =====
 async function previewDynamic() {
   var select = document.getElementById("preview-dynamic-room-select");
-  var uid = select.value;
-  if (!uid) {
+  var index = select.value;
+  if (index === "") {
     if (currentConfig.rooms && currentConfig.rooms.length > 0) {
-      uid = currentConfig.rooms[0].uid || currentConfig.rooms[0].roomId || "";
-      select.value = uid;
+      index = "0";
+      select.value = index;
     } else {
       showToast("请先添加监听对象", "error");
       return;
@@ -4232,7 +4266,7 @@ async function previewDynamic() {
   }
   try {
     showToast("正在获取最近动态...", "");
-    var result = await api("/api/preview-dynamic/" + encodeURIComponent(uid));
+    var result = await api("/api/rooms/" + encodeURIComponent(index) + "/preview?type=dynamic");
     var section = document.getElementById("preview-section");
     var content = document.getElementById("preview-content");
     section.style.display = "flex";
@@ -4538,6 +4572,7 @@ document.getElementById("toggle-video-desc").addEventListener("change", function
 document.getElementById("toggle-video-cover").addEventListener("change", function () { toggleVideoOption("showVideoCover", "toggle-video-cover", "已开启携带视频封面(全局默认)", "已关闭携带视频封面(全局默认)"); });
 document.getElementById("toggle-dynamic-text").addEventListener("change", function () { toggleVideoOption("showDynamicText", "toggle-dynamic-text", "已开启携带动态内容(全局默认)", "已关闭携带动态内容(全局默认)"); });
 document.getElementById("toggle-dynamic-pic").addEventListener("change", function () { toggleVideoOption("showDynamicPic", "toggle-dynamic-pic", "已开启携带动态图片(全局默认)", "已关闭携带动态图片(全局默认)"); });
+document.getElementById("toggle-dynamic-original").addEventListener("change", function () { toggleVideoOption("showDynamicOriginal", "toggle-dynamic-original", "已开启附带原动态(全局默认)", "已关闭附带原动态(全局默认)"); });
 document.getElementById("btn-save-dynamic").addEventListener("click", saveDynamicSettings);
 // ===== 上舰监控 / 直播报告事件 =====
 document.getElementById("btn-save-guard").addEventListener("click", saveGuardSettings);
