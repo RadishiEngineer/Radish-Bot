@@ -6,6 +6,7 @@ const { spawn } = require("child_process");
 const ROOT = path.join(__dirname, "..");
 const PREFIX = "@@OCR@@";
 const MAX_INPUT = 8 * 1024 * 1024;
+const MAX_BUFFERED_CHARS = 32 * 1024 * 1024;
 const MAX_OUTPUT = 256 * 1024;
 
 function defaultPython() {
@@ -99,9 +100,12 @@ function createLocalOcr(options = {}) {
 
   return {
     async recognize(image) {
-      if (typeof image !== "string" || !/^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(image) ||
-        image.length > Math.ceil(MAX_INPUT / 3) * 4 + 64) throw new Error("本地 OCR 图片输入无效或超过 8MB");
-      if (queue.length >= 40) throw new Error("本地 OCR 队列已满");
+      if (typeof image !== "string" || image.length > Math.ceil(MAX_INPUT / 3) * 4 + 64 ||
+        !/^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(image)) {
+        throw new Error("本地 OCR 图片输入无效或超过 8MB");
+      }
+      const buffered = queue.reduce((total, item) => total + item.image.length, active?.image.length || 0);
+      if (queue.length >= 40 || buffered + image.length > MAX_BUFFERED_CHARS) throw new Error("本地 OCR 队列已满");
       // 在等待启动前入队，防止并发初始化请求绕过队列限制。
       return new Promise((resolve, reject) => {
         queue.push({ id: ++sequence, image, resolve, reject });

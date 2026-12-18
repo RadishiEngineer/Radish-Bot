@@ -83,7 +83,7 @@ function createModerator(client, recognizeWithAi, recognizeLocally) {
     };
   }
 
-  async function recognize(image, file, settings, payload, matches) {
+  async function recognize(image, file, settings, payload, matches, allowed) {
     if (activeOcr >= 2) {
       if (ocrWaiters.length >= 40) throw new Error("图片识别队列已满");
       await new Promise(function (resolve) { ocrWaiters.push(resolve); });
@@ -99,6 +99,7 @@ function createModerator(client, recognizeWithAi, recognizeLocally) {
     };
     try {
       try {
+        if (!allowed()) return { text: "" };
         var result = await localRecognizer(image, context);
         if (!result || !Array.isArray(result.texts)) throw new Error("OCR 返回格式无效");
         var threshold = typeof settings.moderationOcrMinConfidence === "number" ? settings.moderationOcrMinConfidence : 0.8;
@@ -112,6 +113,7 @@ function createModerator(client, recognizeWithAi, recognizeLocally) {
         if (valid.length !== result.texts.length) throw new Error("本地 OCR 含低置信度或无效识别结果");
         return { text: text, source: "图片中的文字" };
       } catch (error) {
+        if (!allowed()) return { text: "" };
         if (settings.moderationAiFallbackEnabled === false || typeof recognizeWithAi !== "function") throw error;
         log(payload, "本地 OCR 需要 AI 兜底（" + safeErrorDetail(error && error.message) + "），尝试使用该群配置的大模型识别图片");
         var started = Date.now();
@@ -141,7 +143,7 @@ function createModerator(client, recognizeWithAi, recognizeLocally) {
   }
 
   return {
-    check: async function (payload, settings) {
+    check: async function (payload, settings, allowed = () => true) {
       var receivedAt = Date.now();
       if (!settings.moderationEnabled || !Array.isArray(payload.message)) return false;
       var words = sanitizeBlockedWords(settings.moderationBlockedWords).map(normalizeWord);
@@ -161,7 +163,8 @@ function createModerator(client, recognizeWithAi, recognizeLocally) {
           if (seen.has(image)) continue;
           seen.add(image);
           try {
-            var result = await recognize(image, safeImageFile(seg.data && seg.data.file), settings, payload, matches);
+            if (!allowed()) return true;
+            var result = await recognize(image, safeImageFile(seg.data && seg.data.file), settings, payload, matches, allowed);
             if (matches(result.text)) { hit = true; source = result.source; break; }
           } catch (e) {
             var provider = providerDetails(settings);
@@ -169,6 +172,7 @@ function createModerator(client, recognizeWithAi, recognizeLocally) {
           }
         }
       }
+      if (!allowed()) return true;
       if (!hit) return false;
       var recalled = false;
       try { await client.deleteMessage(payload.message_id); recalled = true; }
@@ -177,7 +181,7 @@ function createModerator(client, recognizeWithAi, recognizeLocally) {
       console.log("[群管理] 群 " + payload.group_id + " 消息 " + payload.message_id + "：" + source + "命中词库，" + outcome);
 
       var sendControl = client.qqOutbox?.control();
-      if (sendControl?.paused) return true;
+      if (sendControl?.paused || !allowed()) return true;
       var now = Date.now(), key = String(payload.group_id) + ":" + String(payload.user_id || "anonymous");
       for (var entry of warningTimes) if (now - entry[1] >= 3600000) warningTimes.delete(entry[0]);
       var cooldown = Math.max(0, Math.min(3600, Number(settings.moderationWarningCooldownSec) || 0)) * 1000;
@@ -211,7 +215,7 @@ function createModerator(client, recognizeWithAi, recognizeLocally) {
       if (groupWarnings.size > 1000) groupWarnings.delete(groupWarnings.keys().next().value);
       var occurredAt = Number.isSafeInteger(payload.time) && payload.time > 0 ? payload.time * 1000 : receivedAt;
       var metadata = {
-        source: "moderation", eventId: ["moderation", String(payload.message_id)],
+        source: "moderation", allowed, eventId: ["moderation", String(payload.message_id)],
         occurredAt, expiresAt: Math.min(receivedAt, occurredAt) + 60_000, dedupeMs: 120_000
       };
       try {

@@ -596,6 +596,11 @@ function sanitizeAiRules(raw) {
   return out;
 }
 
+function sanitizeRoomName(name) {
+  // 在 UTF-16 长度限制处截断时，避免只保存表情符号的前半个代理项。
+  return String(name || "").slice(0, 100).replace(/[\uD800-\uDBFF]$/, "").trim();
+}
+
 /**
  * 验证单个 room 对象的合法性
  * - uid: 主播账号 UID（数字字符串，最多20位）；可重复（不同 QQ 群可监听同一主播）
@@ -632,7 +637,7 @@ function sanitizeRoom(room) {
     uid: uid,
     roomId: roomId,
     groupId: groupId,
-    name: String(room.name || "").slice(0, 100).trim(),
+    name: sanitizeRoomName(room.name),
     settings: sanitizeSettings(room.settings)
   };
 }
@@ -757,6 +762,7 @@ function sanitizeTodayDrinkRuntime(raw) {
 }
 
 // 内存缓存
+const { trackBindings } = require("./room-match");
 var _cache = null;
 var _cacheMtime = 0;
 var _authVersion = 0;
@@ -938,6 +944,7 @@ function loadConfig() {
         : rooms.filter(room => room.groupId).map(room => (room.uid || "") + "@" + room.groupId);
     }
     Object.assign(merged, sanitizeDanmuAiSettings(parsed));
+    trackBindings(merged.rooms);
     _cache = merged;
     _cacheMtime = mtime;
     rememberAuthVersion(merged);
@@ -1001,6 +1008,7 @@ function saveConfig(config, options) {
     _saveRetryTimer = null;
   }
 
+  trackBindings(config.rooms);
   _cache = config;
   rememberAuthVersion(config);
   try {
@@ -1074,6 +1082,7 @@ module.exports = {
   CHECK_INTERVAL_MAX: CHECK_INTERVAL_MAX,
   sanitizeAiProviderConfig: sanitizeAiProviderConfig,
   sanitizeRoom: sanitizeRoom,
+  sanitizeRoomName,
   sanitizeSettings: sanitizeSettings,
   sanitizeAiRules: sanitizeAiRules,
   sanitizeTodayMealRuntime: sanitizeTodayMealRuntime,

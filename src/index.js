@@ -89,7 +89,7 @@ var { createGuardMonitor } = require("./guard-monitor");
 var { createGuardLookup } = require("./guard-event");
 var { createLiveReportModule } = require("./live-report");
 var { createDanmuAi } = require("./danmu-ai");
-var { getRoomInfoByUid, getMasterInfo } = require("./bilibili");
+var { getCachedRoomInfoByUid, getMasterInfo } = require("./bilibili");
 var loadConfig = require("./config").loadConfig;
 var saveConfig = require("./config").saveConfig;
 var withConfigLock = require("./config").withConfigLock;
@@ -349,7 +349,7 @@ async function computeDanmuTargets() {
     // 旧配置缺少房间号时按 UID 反查补全（与直播轮询的行为一致）
     if (!room.roomId && room.uid) {
       try {
-        var info = await getRoomInfoByUid(String(room.uid));
+        var info = await getCachedRoomInfoByUid(String(room.uid));
         if (info && info.roomId) {
           room.roomId = String(info.roomId);
           configDirty = true;

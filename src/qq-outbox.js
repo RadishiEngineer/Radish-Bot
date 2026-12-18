@@ -130,7 +130,8 @@ function createQQOutbox({ statePath, authorize = () => true, forcePause = false,
         target: job.target,
         updatedAt: Date.now(),
         retries,
-        until: Date.now() + (status === "unknown" ? UNCONFIRMED_TTL : job.dedupeMs)
+        until: Date.now() + (status === "unknown" ? UNCONFIRMED_TTL :
+          error?.code === "QQ_TEMPORARY" ? RETRY_DELAY : job.dedupeMs)
       };
     }
     persist();

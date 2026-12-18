@@ -1,7 +1,8 @@
 "use strict";
 
 const { resolveStreamerName } = require("./streamer-name");
-const { getFollowerCount } = require("./bilibili");
+const { getFollowerCount, retryOnRateLimit } = require("./bilibili");
+const { bindingKey } = require("./room-match");
 const { loadConfig, saveConfig, roomSetting, withConfigLock } = require("./config");
 
 function safeObject(value) {
@@ -110,16 +111,10 @@ function hasAnyFollowerFeature(room, config) {
 /**
  * 检查粉丝数，并执行涨粉香槟与每周粉丝动态板。
  * 首次获得某个对象的数据只建立基线，绝不把已有粉丝当作本次新增。
- * 全程持有配置互斥锁（长周期"load→处理→save"读改写，避免旧快照回滚其它模块的 runtime 状态）。
+ * 采样期间不占用配置锁。在锁内重新校验群绑定和功能开关后再更新基线。
  */
-function checkFollowers(onebotClient, overrideConfig, nowOverride) {
-  return withConfigLock(function () {
-    return runFollowerCheck(onebotClient, overrideConfig, nowOverride);
-  });
-}
-
-async function runFollowerCheck(onebotClient, overrideConfig, nowOverride) {
-  var config = overrideConfig || loadConfig();
+async function checkFollowers(onebotClient, overrideConfig, nowOverride) {
+  var config = overrideConfig || await withConfigLock(loadConfig);
   if (!config.enabled || !Array.isArray(config.rooms) || !config.rooms.length) {
     return { checked: 0, notified: 0, errors: 0, skipped: "disabled_or_no_rooms" };
   }
@@ -128,6 +123,7 @@ async function runFollowerCheck(onebotClient, overrideConfig, nowOverride) {
     return room && room.uid && room.groupId && hasAnyFollowerFeature(room, config);
   });
   if (!watched.length) return { checked: 0, notified: 0, errors: 0, skipped: "no_feature_enabled" };
+  const bindings = new Set(watched.map(bindingKey));
 
   var uniqueUids = [], seen = Object.create(null);
   watched.forEach(function (room) {
@@ -139,11 +135,21 @@ async function runFollowerCheck(onebotClient, overrideConfig, nowOverride) {
   for (var start = 0; start < uniqueUids.length; start += 3) {
     var batch = uniqueUids.slice(start, start + 3);
     await Promise.all(batch.map(async function (uid) {
-      try { counts[uid] = await getFollowerCount(uid); }
+      try { counts[uid] = await retryOnRateLimit(() => getFollowerCount(uid)); }
       catch (e) { errors++; console.error("[Followers] 获取 UID " + uid + " 粉丝数失败: " + (e && e.message ? e.message : "未知错误")); }
     }));
   }
 
+  return withConfigLock(() => {
+    const latest = overrideConfig || loadConfig();
+    const current = latest.enabled ? latest.rooms.filter(room =>
+      bindings.has(bindingKey(room)) && hasAnyFollowerFeature(room, latest)) : [];
+    if (!current.length) return { checked: 0, notified: 0, errors, skipped: "disabled_or_no_rooms" };
+    return applyFollowerCounts(onebotClient, latest, current, counts, errors, nowOverride, !overrideConfig);
+  });
+}
+
+async function applyFollowerCounts(onebotClient, config, watched, counts, errors, nowOverride, persist) {
   var runtime = safeObject(config.runtime);
   config.runtime = runtime;
   var followerRuntime = safeObject(runtime.followers);
@@ -318,7 +324,7 @@ async function runFollowerCheck(onebotClient, overrideConfig, nowOverride) {
     snapshots[uid] = { fans: fans, sampledAt };
   }
 
-  if (!overrideConfig) saveConfig(config);
+  if (persist) await saveConfig(config);
   return { checked: watched.length, notified: notified, errors: errors };
 }
 
