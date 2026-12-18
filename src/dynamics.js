@@ -11,9 +11,10 @@
  * B站动态接口需完整设备指纹 Cookie（SESSDATA + buvid3 + b_nut），由 bilibili.js 自动补齐。
  */
 
+const { isDeepStrictEqual } = require("node:util");
 const { getUserDynamics, resolveUidByRoomId } = require("./bilibili");
+const { prepareDynamic, formatDynamic } = require("./dynamic-content");
 const { saveConfig, roomSetting, withConfigLock } = require("./config");
-const { allowedQQText, allowedQQImage } = require("./qq-content");
 const { QQSendError } = require("./qq-outbox");
 
 // 单个主播单轮最多转发条数，防止一次性刷屏
@@ -28,25 +29,23 @@ var LIVE_DYNAMIC_TYPES = { "DYNAMIC_TYPE_LIVE": 1, "DYNAMIC_TYPE_LIVE_RCMD": 1 }
 function createDynamicsMonitor(onebotClient, getConfig) {
   let runningCheck;
   function buildDynamicMessage(room, dyn, config) {
-    var opts = getForwardOpts(room, config);
-    var text = formatDynamic(dyn, opts);
-    if (!allowedQQText(text, roomSetting(room, "moderationBlockedWords", config))) {
-      return null;
-    }
-    var isVideo = dyn.type === "DYNAMIC_TYPE_AV";
-    var segments = [{ type: "text", data: { text: text } }];
-    if ((isVideo ? opts.cover : opts.pic) && allowedQQImage(dyn.pic)) {
-      segments.push({ type: "image", data: { url: dyn.pic } });
+    const result = prepareDynamic(dyn, room, config);
+    if (!result) return null;
+    const { text, post } = result;
+    const segments = [{ type: "text", data: { text } }];
+    for (const file of new Set([post.pic, post.original?.pic])) {
+      if (file) segments.push({ type: "image", data: { file } });
     }
     return segments;
   }
 
   function currentTarget(rooms, room) {
-    return rooms.find(item => String(item.groupId) === String(room.groupId) &&
+    return rooms.find(item => (!room.recordId || item.recordId === room.recordId) &&
+      String(item.groupId) === String(room.groupId) &&
       (room.uid ? String(item.uid) === String(room.uid) : String(item.roomId) === String(room.roomId)));
   }
 
-  function sendDynamic(room, dyn, segments, uid, requestedAt) {
+  function sendDynamic(room, dyn, segments, uid, requestedAt, canContinue = () => true) {
     var now = Date.now();
     var publishedAt = Number(dyn.ts) * 1000 || 0;
     return onebotClient.sendGroupMsg(room.groupId, segments, {
@@ -54,98 +53,26 @@ function createDynamicsMonitor(onebotClient, getConfig) {
       eventId: ["dynamic", String(uid), String(dyn.id)],
       room,
       allowed: function () {
+        if (!canContinue()) return false;
         var config = getConfig();
         var current = config && currentTarget(config.rooms || [], room);
         if (!current) return false;
         if (!requestedAt && !(dyn.type === "DYNAMIC_TYPE_AV" ? isVideoEnabled(current, config) : isDynamicEnabled(current, config))) return false;
-        return allowedQQText(segments[0].data.text, roomSetting(current, "moderationBlockedWords", config));
+        // 排队期间若关闭了原动态或图片，不能继续发出旧的消息。
+        return isDeepStrictEqual(segments, buildDynamicMessage(current, dyn, config));
       },
       occurredAt: requestedAt || publishedAt,
       expiresAt: requestedAt ? requestedAt + 30_000 : Math.min(now + 20_000, publishedAt ? publishedAt + DYNAMIC_WINDOW_MS : Infinity)
     });
   }
 
-  // 动态类型 -> 中文动作描述（用于转发文案）
-  var DYNAMIC_TYPE_LABEL = {
-    "DYNAMIC_TYPE_DRAW": "发布了图文动态",
-    "DYNAMIC_TYPE_WORD": "发布了文字动态",
-    "DYNAMIC_TYPE_AV": "发布了视频",
-    "DYNAMIC_TYPE_FORWARD": "转发了动态",
-    "DYNAMIC_TYPE_LIVE": "发布了直播动态",
-    "DYNAMIC_TYPE_LIVE_RCMD": "发布了直播动态",
-    "DYNAMIC_TYPE_ARTICLE": "发布了专栏",
-    "DYNAMIC_TYPE_MUSIC": "发布了音乐",
-    "DYNAMIC_TYPE_COMMON_SQUARE": "发布了动态"
-  };
-
-  // 读取转发选项（投稿视频 + 图文动态），每对象覆盖优先，缺省跟随全局
-  function getForwardOpts(room, config) {
-    return {
-      // 投稿视频
-      duration: roomSetting(room, "showVideoDuration", config) !== false,
-      desc: roomSetting(room, "showVideoDesc", config) !== false,
-      cover: roomSetting(room, "showVideoCover", config) !== false,
-      // 图文动态
-      text: roomSetting(room, "showDynamicText", config) !== false,
-      pic: roomSetting(room, "showDynamicPic", config) !== false
-    };
-  }
-
-  // 秒 -> mm:ss 或 hh:mm:ss
-  function formatSeconds(total) {
-    total = Number(total) || 0;
-    if (total <= 0) return "";
-    var h = Math.floor(total / 3600);
-    var m = Math.floor((total % 3600) / 60);
-    var s = Math.floor(total % 60);
-    function pad(n) { return n < 10 ? "0" + n : "" + n; }
-    if (h > 0) return h + ":" + pad(m) + ":" + pad(s);
-    return pad(m) + ":" + pad(s);
-  }
-
-  // 从动态对象构建转发文本（动态正文完整拼入消息）
-  // opts: 投稿视频选项 { duration, desc }，缺省均携带
-  function formatDynamic(dyn, opts) {
-    // ===== 视频投稿（DYNAMIC_TYPE_AV）：用视频专属格式转发 =====
-    if (dyn.type === "DYNAMIC_TYPE_AV") {
-      var vtitle = dyn.text ? String(dyn.text).trim() : "";
-      var lines = "【投稿】主播发布了新视频";
-      if (vtitle) lines += "\n\n" + vtitle;
-      // 时长开关（默认携带）
-      if ((!opts || opts.duration !== false) && dyn.duration) {
-        var durText = formatSeconds(dyn.duration);
-        if (durText) lines += "\n时长：" + durText;
-      }
-      // 简介开关（默认携带）
-      if ((!opts || opts.desc !== false) && dyn.desc) {
-        var vdesc = String(dyn.desc);
-        if (vdesc.length > 300) vdesc = vdesc.slice(0, 300) + "…";
-        lines += "\n" + vdesc;
-      }
-      var vlink = dyn.bvid ? "https://www.bilibili.com/video/" + dyn.bvid : ("https://t.bilibili.com/" + dyn.id);
-      lines += "\n\n链接：" + vlink;
-      return lines;
-    }
-
-    // ===== 其它动态 =====
-    var text = dyn.text ? String(dyn.text).replace(/\s+/g, " ").trim() : "";
-    // 文本过长截断，避免刷屏
-    if (text.length > 500) text = text.slice(0, 500) + "…";
-    var action = (dyn.type && DYNAMIC_TYPE_LABEL[dyn.type]) || "发布了新动态";
-    var lines2 = "【动态】主播" + action;
-    // 动态内容开关（默认携带）
-    if (text && (!opts || opts.text !== false)) lines2 += "\n\n" + text;
-    lines2 += "\n\n链接：https://t.bilibili.com/" + dyn.id;
-    return lines2;
-  }
-
-  // 读取某对象的去重集合（兼容旧格式：字符串 -> 单元素数组）
-  function getForwardedSet(records, uid) {
-    var key = String(uid);
-    var rec = records[key];
-    if (Array.isArray(rec)) return rec.slice();
-    if (rec) return [String(rec)];
-    return [];
+  function alreadyForwarded(runtime, uid, dynId, groupId) {
+    if (hasManualMarker(runtime?.dynamicManual || {}, uid, dynId, groupId)) return true;
+    const records = runtime?.dynamic?.[uid];
+    if (!records) return false;
+    const targets = runtime.dynamicLegacyTargets;
+    if (targets && !targets.includes(uid + "@" + groupId) && !targets.includes("@" + groupId)) return false;
+    return (Array.isArray(records) ? records : [records]).some(id => String(id) === String(dynId));
   }
 
   // 保留旧的 dynamicManual 格式，自动与手动转发均按群写入成功记录。
@@ -181,10 +108,11 @@ function createDynamicsMonitor(onebotClient, getConfig) {
     return withConfigLock(function () {
       var config = getConfig();
       if (!config) return;
-      markManualForwarded(config, uid, dynamicId, room.groupId);
       var current = currentTarget(config.rooms || [], room);
-      if (current && !current.uid) current.uid = uid;
-      saveConfig(config);
+      if (!current) return;
+      markManualForwarded(config, uid, dynamicId, room.groupId);
+      if (!current.uid) current.uid = uid;
+      return saveConfig(config);
     });
   }
 
@@ -209,21 +137,27 @@ function createDynamicsMonitor(onebotClient, getConfig) {
     return null;
   }
 
-  function checkAndForward() {
-    if (!runningCheck) runningCheck = runCheckAndForward().finally(() => { runningCheck = null; });
+  function checkAndForward(canContinue) {
+    if (runningCheck && !canContinue) {
+      // 定时轮询遇到已超时的网页检查时，自己接续完成检查。
+      return runningCheck.then(result => result.skipped === "cancelled" ? checkAndForward() : result);
+    }
+    canContinue ||= () => true;
+    if (!runningCheck) runningCheck = runCheckAndForward(canContinue).finally(() => { runningCheck = null; });
     return runningCheck;
   }
 
-  async function runCheckAndForward() {
+  async function runCheckAndForward(canContinue) {
     var config = getConfig();
     if (!config) return { checked: 0, dynChecked: 0, videoChecked: 0, forwarded: 0, forwardedDynamic: 0, forwardedVideo: 0, errors: 0, skipped: "no_config" };
 
-    var rooms = (config.rooms || []).map(room => ({ ...room }));
+    var rooms = (config.rooms || []).filter(room => room.settings?.qqNotificationsEnabled === true)
+      .map(room => ({ ...room }));
     // 两个独立开关：图文/普通动态(dynamicNotify) 与 投稿视频(videoNotify)
     var dynRooms = rooms.filter(function (r) { return isDynamicEnabled(r, config); });
     var videoRooms = rooms.filter(function (r) { return isVideoEnabled(r, config); });
     if (dynRooms.length === 0 && videoRooms.length === 0) {
-      console.log("[动态] 检查跳过：没有开启动态转发/投稿视频转发的监听对象");
+      console.log("[动态] 检查跳过：没有同时开启转发及授权 QQ 主动通知的监听对象");
       return { checked: 0, dynChecked: dynRooms.length, videoChecked: videoRooms.length, forwarded: 0, forwardedDynamic: 0, forwardedVideo: 0, errors: 0, skipped: "disabled" };
     }
     if (!config.dynamicCookie || typeof config.dynamicCookie !== "string" || config.dynamicCookie.length === 0) {
@@ -232,8 +166,6 @@ function createDynamicsMonitor(onebotClient, getConfig) {
     }
     console.log("[动态] 开始检查（图文动态对象 " + dynRooms.length + " 个，投稿视频对象 " + videoRooms.length + " 个）...");
 
-    var records = config.runtime?.dynamic || {};
-    var manualMap = config.runtime?.dynamicManual || {};
     var forwarded = 0;       // 总数（兼容）
     var dynForwarded = 0;    // 图文动态转发数
     var videoForwarded = 0;  // 投稿视频转发数
@@ -244,7 +176,7 @@ function createDynamicsMonitor(onebotClient, getConfig) {
       // ===== 按 UID 分组（区分图文群 / 视频群），同一主播只拉取一次动态 =====
       var uidDynGroups = {};   // uid -> [图文动态群]
       var uidVideoGroups = {}; // uid -> [投稿视频群]
-      for (var i = 0; i < dynRooms.length; i++) {
+      for (var i = 0; i < dynRooms.length && canContinue(); i++) {
         var r1 = dynRooms[i];
         // 单个旧房间反查失败只影响自己：中断整轮会让其它对象的动态检查停摆
         var u1 = null;
@@ -253,7 +185,7 @@ function createDynamicsMonitor(onebotClient, getConfig) {
         if (!uidDynGroups[u1]) uidDynGroups[u1] = [];
         uidDynGroups[u1].push(r1);
       }
-      for (var j = 0; j < videoRooms.length; j++) {
+      for (var j = 0; j < videoRooms.length && canContinue(); j++) {
         var r2 = videoRooms[j];
         var u2 = null;
         try { u2 = await ensureUid(r2); } catch (eUid2) { u2 = null; }
@@ -266,6 +198,7 @@ function createDynamicsMonitor(onebotClient, getConfig) {
       for (var k2 in uidVideoGroups) allUids[k2] = 1;
 
       for (var uidKey in allUids) {
+        if (!canContinue()) break;
         if (!Object.prototype.hasOwnProperty.call(allUids, uidKey)) continue;
         var uidStr = String(uidKey);
         var dynTargets = uidDynGroups[uidStr] || [];
@@ -278,34 +211,51 @@ function createDynamicsMonitor(onebotClient, getConfig) {
           }
 
           // ===== 去重：已转发动态 id 集合 =====
-          var forwardedSet = getForwardedSet(records, uidStr);
           var nowMs = Date.now();
           var resumeAfter = onebotClient?.qqOutbox?.control().resumeAfter || 0;
+          var skippedLive = 0;
+          var skippedOld = 0;
+          var skippedResume = 0;
+          var skippedDuplicate = 0;
+          var skippedContent = 0;
           var fresh = [];
           for (var di = 0; di < dynamics.length; di++) {
-            var did = String(dynamics[di].id);
+            var item = dynamics[di];
+            var did = String(item.id);
+            var publishedAt = Number(item.ts) * 1000 || 0;
             // 直播动态不转发（开播提醒由开播通知模块负责）
-            if (LIVE_DYNAMIC_TYPES[dynamics[di].type]) {
+            if (LIVE_DYNAMIC_TYPES[item.type]) {
+              skippedLive++;
               continue;
             }
             // 24 小时过滤：超过 24 小时的动态(含置顶旧动态)跳过
-            if (dynamics[di].ts && (nowMs - dynamics[di].ts * 1000) > DYNAMIC_WINDOW_MS) {
+            if (publishedAt && nowMs - publishedAt >= DYNAMIC_WINDOW_MS) {
+              skippedOld++;
               continue;
             }
-            if (resumeAfter && Number(dynamics[di].ts || 0) * 1000 < resumeAfter) continue;
-            // 旧版本仅记录 UID 级去重，保留这些成功记录。
-            if (forwardedSet.indexOf(did) !== -1) {
+            if (resumeAfter && publishedAt < resumeAfter) {
+              skippedResume++;
               continue;
             }
-            var targetsForItem = dynamics[di].type === "DYNAMIC_TYPE_AV" ? videoTargets : dynTargets;
-            var remaining = targetsForItem.filter(room =>
-              !hasManualMarker(manualMap, uidStr, did, room.groupId) &&
-              !onebotClient?.qqOutbox?.hasDelivery("group:" + room.groupId, ["dynamic", uidStr, did]))
-              .map(room => ({ room, segments: buildDynamicMessage(room, dynamics[di], config) }))
-              .filter(target => target.segments);
-            if (remaining.length) fresh.push({ dynamic: dynamics[di], targets: remaining });
+            var targetsForItem = item.type === "DYNAMIC_TYPE_AV" ? videoTargets : dynTargets;
+            var remaining = [];
+            for (const room of targetsForItem) {
+              if (alreadyForwarded(config.runtime, uidStr, did, room.groupId) ||
+                  onebotClient?.qqOutbox?.hasDelivery("group:" + room.groupId, ["dynamic", uidStr, did])) {
+                skippedDuplicate++;
+                continue;
+              }
+              const segments = buildDynamicMessage(room, item, config);
+              if (!segments) {
+                skippedContent++;
+                continue;
+              }
+              remaining.push({ room, segments });
+            }
+            if (remaining.length) fresh.push({ dynamic: item, targets: remaining });
           }
-          console.log("[动态] uid=" + uidStr + " 动态" + dynamics.length + "条, 已转发" + forwardedSet.length + "条, 待转发=" + fresh.length);
+          console.log("[动态] uid=%s 动态%s条，待转发=%s，过滤：直播卡片%s，超过24小时%s，早于恢复发信或缺少发布时间%s，已有投递记录%s，消息内容限制%s",
+            uidStr, dynamics.length, fresh.length, skippedLive, skippedOld, skippedResume, skippedDuplicate, skippedContent);
           // 按发布时间排序，从旧到新转发，保持阅读顺序
           fresh.sort(function (a, b) { return (a.dynamic.ts || 0) - (b.dynamic.ts || 0); });
           if (fresh.length > MAX_FORWARD_PER_ROUND) {
@@ -313,16 +263,16 @@ function createDynamicsMonitor(onebotClient, getConfig) {
           }
 
           // 转发：按动态类型分流到对应开关的群
-          for (var fi = 0; fi < fresh.length; fi++) {
+          for (var fi = 0; fi < fresh.length && canContinue(); fi++) {
             var { dynamic: dyn, targets } = fresh[fi];
-            for (var gi = 0; gi < targets.length; gi++) {
+            for (var gi = 0; gi < targets.length && canContinue(); gi++) {
               var { room: gr, segments } = targets[gi];
               var group = String(gr.groupId);
               var count = groupAttempts.get(group) || 0;
               if (count >= MAX_FORWARD_PER_GROUP_PER_ROUND) continue;
               groupAttempts.set(group, count + 1);
               try {
-                var delivery = await sendDynamic(gr, dyn, segments, uidStr);
+                var delivery = await sendDynamic(gr, dyn, segments, uidStr, undefined, canContinue);
                 await saveDelivery(gr, uidStr, dyn.id);
                 if (delivery?.duplicate) continue;
                 forwarded++;
@@ -333,7 +283,9 @@ function createDynamicsMonitor(onebotClient, getConfig) {
                 }
                 console.info("[动态] 已转发至群 %s，动态 %s", gr.groupId, dyn.id);
               } catch (error) {
-                if (!["QQ_PAUSED", "QQ_EXPIRED", "QQ_UNAUTHORIZED", "QQ_STOPPED"].includes(error?.code)) {
+                if (["QQ_PAUSED", "QQ_EXPIRED", "QQ_UNAUTHORIZED", "QQ_STOPPED"].includes(error?.code)) {
+                  console.info("[动态] 群 %s 动态 %s 跳过 [%s]", gr.groupId, dyn.id, error.code);
+                } else {
                   errors++;
                   console.warn("[动态] 群 %s 动态 %s 处理失败 [%s]", gr.groupId, dyn.id, error?.code || "UNKNOWN");
                 }
@@ -359,7 +311,8 @@ function createDynamicsMonitor(onebotClient, getConfig) {
       forwarded: forwarded,
       forwardedDynamic: dynForwarded,
       forwardedVideo: videoForwarded,
-      errors: errors
+      errors: errors,
+      ...(canContinue() ? {} : { skipped: "cancelled" })
     };
   }
 
@@ -395,9 +348,8 @@ function createDynamicsMonitor(onebotClient, getConfig) {
       }
       var latest = pickLatest(dynamics, null);
       return { ok: true, dynamic: latest, uid: String(uid) };
-    } catch (e) {
-      var emsg = (e && e.message) ? String(e.message) : "预览失败";
-      return { ok: true, skipped: "error", message: emsg };
+    } catch (_) {
+      return { ok: true, skipped: "error", message: "暂时无法获取 B 站动态，请稍后重试。" };
     }
   }
 
@@ -421,9 +373,8 @@ function createDynamicsMonitor(onebotClient, getConfig) {
         return { ok: true, skipped: "no_video", message: "该主播暂无视频投稿" };
       }
       return { ok: true, dynamic: latest, uid: String(uid) };
-    } catch (e) {
-      var emsg2 = (e && e.message) ? String(e.message) : "预览失败";
-      return { ok: true, skipped: "error", message: emsg2 };
+    } catch (_) {
+      return { ok: true, skipped: "error", message: "暂时无法获取 B 站投稿，请稍后重试。" };
     }
   }
 
@@ -447,8 +398,7 @@ function createDynamicsMonitor(onebotClient, getConfig) {
     var dyn = latestRes.dynamic;
 
     var runtime = getConfig()?.runtime;
-    if (getForwardedSet(runtime?.dynamic || {}, uid).includes(String(dyn.id)) ||
-        hasManualMarker(runtime?.dynamicManual || {}, uid, dyn.id, room.groupId)) {
+    if (alreadyForwarded(runtime, uid, dyn.id, room.groupId)) {
       return { ok: true, duplicate: true, dynamic: dyn, uid: String(uid) };
     }
     var segments = buildDynamicMessage(room, dyn, config);

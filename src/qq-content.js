@@ -2,6 +2,8 @@
 
 const { normalizeWord, sanitizeBlockedWords } = require("./moderation");
 
+const QQ_LINK_PATTERN = /(?:[a-z][a-z0-9+.-]*:\/\/|(?<!:)\/\/)[^\s<>"'\x60，。！、；）\])]+|\b(?:(?:[a-z0-9-]+\.)+[a-z]{2,}|(?:\d{1,3}\.){3}\d{1,3})(?=[.:/\s?#，。！、；）\])]|$)[^\s<>"'\x60，。！、；）\])]*/gi;
+
 function allowedUrl(value, domains) {
   try {
     const url = new URL(value);
@@ -21,11 +23,18 @@ function allowedQQText(value, blockedWords) {
   const normalized = normalizeWord(text);
   if (sanitizeBlockedWords(blockedWords).some(word => normalized.includes(normalizeWord(word)))) return false;
   // Disallow CQ instructions and check written or bare links, including IP hosts.
-  const links = text.match(/(?:[a-z][a-z0-9+.-]*:\/\/|(?<!:)\/\/)[^\s<>"'\x60，。！、；）\])]+|\b(?:(?:[a-z0-9-]+\.)+[a-z]{2,}|(?:\d{1,3}\.){3}\d{1,3})(?=[.:/\s?#，。！、；）\])]|$)[^\s<>"'\x60，。！、；）\])]*/gi) || [];
-  return !/\[CQ:/i.test(text) && links.every(link => {
-    const url = /:\/\//.test(link) ? link : "https://" + link.replace(/^\/\//, "");
-    return allowedUrl(url.replace(/[.,;!]+$/, ""), ["bilibili.com"]);
-  });
+  const links = text.match(QQ_LINK_PATTERN) || [];
+  return !/\[CQ:/i.test(text) && links.every(allowedQQLink);
 }
 
-module.exports = { allowedQQText, allowedQQImage };
+function allowedQQLink(link) {
+  const url = link.includes("://") ? link : "https://" + link.replace(/^\/\//, "");
+  return allowedUrl(url.replace(/[.,;!]+$/, ""), ["bilibili.com"]);
+}
+
+function dynamicPreviewBody(value) {
+  return String(value || "").trim().replace(QQ_LINK_PATTERN, link =>
+    allowedQQLink(link) ? link : "（外部链接已省略）");
+}
+
+module.exports = { allowedQQText, allowedQQImage, dynamicPreviewBody };

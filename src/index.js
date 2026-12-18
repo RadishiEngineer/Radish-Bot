@@ -86,9 +86,10 @@ var checkFollowers = require("./followers").checkFollowers;
 var { createDynamicsMonitor } = require("./dynamics");
 var { DanmuHub } = require("./danmu-ws");
 var { createGuardMonitor } = require("./guard-monitor");
+var { createGuardLookup } = require("./guard-event");
 var { createLiveReportModule } = require("./live-report");
 var { createDanmuAi } = require("./danmu-ai");
-var { getRoomInfoByUid } = require("./bilibili");
+var { getRoomInfoByUid, getMasterInfo } = require("./bilibili");
 var loadConfig = require("./config").loadConfig;
 var saveConfig = require("./config").saveConfig;
 var withConfigLock = require("./config").withConfigLock;
@@ -321,8 +322,9 @@ danmuHub.on("log", function (level, msg) {
   else console.log(line);
 });
 
-var guardMonitor = createGuardMonitor(onebotClient, loadConfig, danmuHub);
-var liveReportModule = createLiveReportModule(onebotClient, loadConfig, danmuHub);
+var guardLookup = createGuardLookup(uid => getMasterInfo(uid, { requireMatchingUid: true }));
+var guardMonitor = createGuardMonitor(onebotClient, loadConfig, danmuHub, guardLookup);
+var liveReportModule = createLiveReportModule(onebotClient, loadConfig, danmuHub, guardLookup);
 var danmuAi = createDanmuAi(loadConfig, danmuHub);
 
 // 群通知功能需要 QQ 群；直播间 AI 回复也可独立维持弹幕连接。

@@ -19,6 +19,7 @@ const { BlockList, isIP } = require("node:net");
 const { QQSendError } = require("./qq-outbox");
 const { DEFAULT_MODERATION_WARNING, validateModerationSettings, safeImageUrl, safeImageFile } = require("./moderation");
 const { createDynamicsMonitor } = require("./dynamics");
+const { prepareDynamic, publicDynamic } = require("./dynamic-content");
 const { getRoomInfo, getRoomInfoByUid, getMasterInfo, getFollowerCount, isValidId, isBiliUrl, retryOnRateLimit } = require("./bilibili");
 const { getResourceDir } = require("./report-generator");
 const https = require("https");
@@ -793,6 +794,7 @@ function createWebApp(onebotClient, opts) {
       videoCoverInline: config.videoCoverInline !== false,
       showDynamicText: config.showDynamicText !== false,
       showDynamicPic: config.showDynamicPic !== false,
+      showDynamicOriginal: config.showDynamicOriginal !== false,
       dynamicPicInline: config.dynamicPicInline !== false,
       dynamicIntervalSec: config.dynamicIntervalSec !== undefined ? config.dynamicIntervalSec : 60,
       dynamicCookieConfigured: !!config.dynamicCookie,
@@ -1021,6 +1023,7 @@ function createWebApp(onebotClient, opts) {
       if (typeof body.videoCoverInline === "boolean") config.videoCoverInline = body.videoCoverInline;
       if (typeof body.showDynamicText === "boolean") config.showDynamicText = body.showDynamicText;
       if (typeof body.showDynamicPic === "boolean") config.showDynamicPic = body.showDynamicPic;
+      if (typeof body.showDynamicOriginal === "boolean") config.showDynamicOriginal = body.showDynamicOriginal;
       if (typeof body.dynamicPicInline === "boolean") config.dynamicPicInline = body.dynamicPicInline;
       if (typeof body.dynamicCookie === "string" && body.dynamicCookie.trim() && body.dynamicCookie.trim() !== config.dynamicCookie) {
         config.dynamicCookie = body.dynamicCookie.trim();
@@ -1048,7 +1051,7 @@ function createWebApp(onebotClient, opts) {
       if (opts.onConfigChange && typeof opts.onConfigChange === "function") {
         opts.onConfigChange(config);
       }
-      res.json({ ok: true, config: { ...publicDanmuAiSettings(config), ...publicAdminSettings(config), moderationEnabled: config.moderationEnabled, moderationOcrEnabled: config.moderationOcrEnabled, moderationOcrMinConfidence: config.moderationOcrMinConfidence, moderationAiFallbackEnabled: config.moderationAiFallbackEnabled, moderationBlockedWords: config.moderationBlockedWords, moderationWarningTemplate: config.moderationWarningTemplate, moderationWarningCooldownSec: config.moderationWarningCooldownSec, rooms: config.rooms.map(publicRoom), atAllLive: config.atAllLive, atAllOffline: config.atAllOffline, enabled: config.enabled, liveNotify: config.liveNotify !== false, offlineNotify: config.offlineNotify, aiEnabled: config.aiEnabled, aiAtReply: config.aiAtReply, aiPokeReply: config.aiPokeReply, aiRolePrompt: config.aiRolePrompt, aiCooldownSec: config.aiCooldownSec, todayMealEnabled: config.todayMealEnabled, todayMealCooldownSec: config.todayMealCooldownSec, todayMealTemplate: config.todayMealTemplate, todayMealMenus: config.todayMealMenus, todayMealArtStyles: TODAY_MEAL_ART_STYLES, todayDrinkEnabled: config.todayDrinkEnabled, todayDrinkCooldownSec: config.todayDrinkCooldownSec, todayDrinkTemplate: config.todayDrinkTemplate, todayDrinkMenus: config.todayDrinkMenus, todayDrinkArtStyles: TODAY_DRINK_ART_STYLES, followerChampagneEnabled: config.followerChampagneEnabled, followerChampagneStep: config.followerChampagneStep, followerChampagneTemplate: config.followerChampagneTemplate, followerMilestones: config.followerMilestones, followerMilestoneTemplate: config.followerMilestoneTemplate, followerBoardEnabled: config.followerBoardEnabled, followerBoardTemplate: config.followerBoardTemplate, followerBoardPositiveTemplate: config.followerBoardPositiveTemplate, followerBoardNegativeTemplate: config.followerBoardNegativeTemplate, guardMonitorEnabled: config.guardMonitorEnabled, guardMonitorTemplate: config.guardMonitorTemplate, liveReportEnabled: config.liveReportEnabled, liveReportTemplate: config.liveReportTemplate, liveReportOptions: config.liveReportOptions, aiRules: config.aiRules, aiStatusQueryEnabled: config.aiStatusQueryEnabled, aiDynamicQueryEnabled: config.aiDynamicQueryEnabled, aiVideoQueryEnabled: config.aiVideoQueryEnabled, aiLiveStatusTemplate: config.aiLiveStatusTemplate, aiDynamicTemplate: config.aiDynamicTemplate, checkInterval: config.checkInterval, aiProviderConfig: publicAiProviderConfig(config), dynamicNotify: config.dynamicNotify, videoNotify: config.videoNotify, showVideoDuration: config.showVideoDuration, showVideoDesc: config.showVideoDesc, showVideoCover: config.showVideoCover, videoCoverInline: config.videoCoverInline, showDynamicText: config.showDynamicText, showDynamicPic: config.showDynamicPic, dynamicPicInline: config.dynamicPicInline, dynamicCookieConfigured: !!config.dynamicCookie, dynamicIntervalSec: config.dynamicIntervalSec, messageTemplate: config.messageTemplate, offlineTemplate: config.offlineTemplate } });
+      res.json({ ok: true, config: { ...publicDanmuAiSettings(config), ...publicAdminSettings(config), moderationEnabled: config.moderationEnabled, moderationOcrEnabled: config.moderationOcrEnabled, moderationOcrMinConfidence: config.moderationOcrMinConfidence, moderationAiFallbackEnabled: config.moderationAiFallbackEnabled, moderationBlockedWords: config.moderationBlockedWords, moderationWarningTemplate: config.moderationWarningTemplate, moderationWarningCooldownSec: config.moderationWarningCooldownSec, rooms: config.rooms.map(publicRoom), atAllLive: config.atAllLive, atAllOffline: config.atAllOffline, enabled: config.enabled, liveNotify: config.liveNotify !== false, offlineNotify: config.offlineNotify, aiEnabled: config.aiEnabled, aiAtReply: config.aiAtReply, aiPokeReply: config.aiPokeReply, aiRolePrompt: config.aiRolePrompt, aiCooldownSec: config.aiCooldownSec, todayMealEnabled: config.todayMealEnabled, todayMealCooldownSec: config.todayMealCooldownSec, todayMealTemplate: config.todayMealTemplate, todayMealMenus: config.todayMealMenus, todayMealArtStyles: TODAY_MEAL_ART_STYLES, todayDrinkEnabled: config.todayDrinkEnabled, todayDrinkCooldownSec: config.todayDrinkCooldownSec, todayDrinkTemplate: config.todayDrinkTemplate, todayDrinkMenus: config.todayDrinkMenus, todayDrinkArtStyles: TODAY_DRINK_ART_STYLES, followerChampagneEnabled: config.followerChampagneEnabled, followerChampagneStep: config.followerChampagneStep, followerChampagneTemplate: config.followerChampagneTemplate, followerMilestones: config.followerMilestones, followerMilestoneTemplate: config.followerMilestoneTemplate, followerBoardEnabled: config.followerBoardEnabled, followerBoardTemplate: config.followerBoardTemplate, followerBoardPositiveTemplate: config.followerBoardPositiveTemplate, followerBoardNegativeTemplate: config.followerBoardNegativeTemplate, guardMonitorEnabled: config.guardMonitorEnabled, guardMonitorTemplate: config.guardMonitorTemplate, liveReportEnabled: config.liveReportEnabled, liveReportTemplate: config.liveReportTemplate, liveReportOptions: config.liveReportOptions, aiRules: config.aiRules, aiStatusQueryEnabled: config.aiStatusQueryEnabled, aiDynamicQueryEnabled: config.aiDynamicQueryEnabled, aiVideoQueryEnabled: config.aiVideoQueryEnabled, aiLiveStatusTemplate: config.aiLiveStatusTemplate, aiDynamicTemplate: config.aiDynamicTemplate, checkInterval: config.checkInterval, aiProviderConfig: publicAiProviderConfig(config), dynamicNotify: config.dynamicNotify, videoNotify: config.videoNotify, showVideoDuration: config.showVideoDuration, showVideoDesc: config.showVideoDesc, showVideoCover: config.showVideoCover, videoCoverInline: config.videoCoverInline, showDynamicText: config.showDynamicText, showDynamicPic: config.showDynamicPic, showDynamicOriginal: config.showDynamicOriginal !== false, dynamicPicInline: config.dynamicPicInline, dynamicCookieConfigured: !!config.dynamicCookie, dynamicIntervalSec: config.dynamicIntervalSec, messageTemplate: config.messageTemplate, offlineTemplate: config.offlineTemplate } });
     } catch (e) {
       safeError(res, e);
     }
@@ -1624,7 +1627,7 @@ function createWebApp(onebotClient, opts) {
       // 检查直播状态
       var result = await checkLiveStatus(onebotClient);
       // 检查主播动态并转发未转发的新动态
-      var dyn = await dynamicsMonitor.checkAndForward();
+      var dyn = res.destroyed ? null : await dynamicsMonitor.checkAndForward(() => !res.destroyed);
       res.json({
         ok: true,
         checked: result.checked,
@@ -1643,7 +1646,7 @@ function createWebApp(onebotClient, opts) {
   // ===== 手动转发最新动态 =====
   apiRouter.post("/forward-dynamics", requireAdmin, async function (req, res) {
     try {
-      var result = await dynamicsMonitor.checkAndForward();
+      var result = await dynamicsMonitor.checkAndForward(() => !res.destroyed);
       res.json({
         ok: true,
         checked: result ? result.checked : 0,
@@ -1697,7 +1700,7 @@ function createWebApp(onebotClient, opts) {
         var dynRes = await dynamicsMonitor.forwardLatestForRoom(room, requestedAt);
         if (!dynRes.ok) return res.json({ ok: false, error: dynRes.message || "动态转发失败" });
         console.info("[WebUI] 手动转发最新动态: uid=" + (dynRes.uid || room.uid) + " 群" + room.groupId);
-        return res.json({ ok: true, duplicate: !!dynRes.duplicate, type: "dynamic", groupId: room.groupId, dynamic: dynRes.dynamic || null });
+        return res.json({ ok: true, duplicate: !!dynRes.duplicate, type: "dynamic", groupId: room.groupId, dynamic: publicDynamic(dynRes.dynamic, room, config) });
       }
 
       // ===== 最新投稿：转发该主播最新一条视频投稿（计入去重记录） =====
@@ -1705,7 +1708,7 @@ function createWebApp(onebotClient, opts) {
         var videoRes = await dynamicsMonitor.forwardLatestVideoForRoom(room, requestedAt);
         if (!videoRes.ok) return res.json({ ok: false, error: videoRes.message || "投稿转发失败" });
         console.info("[WebUI] 手动转发最新投稿: uid=" + (videoRes.uid || room.uid) + " 群" + room.groupId);
-        return res.json({ ok: true, duplicate: !!videoRes.duplicate, type: "video", groupId: room.groupId, dynamic: videoRes.dynamic || null });
+        return res.json({ ok: true, duplicate: !!videoRes.duplicate, type: "video", groupId: room.groupId, dynamic: publicDynamic(videoRes.dynamic, room, config) });
       }
 
       // ===== 开播 / 下播 =====
@@ -1824,27 +1827,20 @@ function createWebApp(onebotClient, opts) {
       var room = config.rooms[idx];
       var type = String((req.query && req.query.type) || "live");
 
-      // 最新动态预览
-      if (type === "dynamic") {
-        var dynRes = await dynamicsMonitor.getLatestDynamic(room.uid, config);
+      // 动态及投稿预览使用发送时的同一套内容和对象设置。
+      if (type === "dynamic" || type === "video") {
+        const uid = room.uid || await resolveRoomUid(room);
+        const result = type === "video"
+          ? await dynamicsMonitor.getLatestVideo(uid, config)
+          : await dynamicsMonitor.getLatestDynamic(uid, config);
+        const prepared = prepareDynamic(result.dynamic, room, config);
         return res.json({
-          ok: true, type: "dynamic",
-          skipped: dynRes.skipped || "",
-          message: dynRes.message || "",
-          dynamic: dynRes.dynamic || null,
-          uid: dynRes.uid || room.uid || ""
-        });
-      }
-
-      // 最新投稿预览
-      if (type === "video") {
-        var videoRes = await dynamicsMonitor.getLatestVideo(room.uid, config);
-        return res.json({
-          ok: true, type: "video",
-          skipped: videoRes.skipped || "",
-          message: videoRes.message || "",
-          dynamic: videoRes.dynamic || null,
-          uid: videoRes.uid || room.uid || ""
+          ok: true, type,
+          skipped: result.skipped || (prepared ? "" : "blocked"),
+          message: result.message || (prepared ? "" : "动态内容受该群的发送规则限制"),
+          dynamic: prepared?.post || null,
+          text: prepared?.text,
+          uid: result.uid || uid || ""
         });
       }
 
@@ -2024,11 +2020,13 @@ function createWebApp(onebotClient, opts) {
       var config = loadConfig();
       var room = config.rooms.find(function (r) { return String(r.uid) === uid; }) || null;
       var dynRes = await dynamicsMonitor.getLatestDynamic(uid, config);
+      const prepared = prepareDynamic(dynRes.dynamic, room, config);
       res.json({
         ok: true,
-        skipped: dynRes.skipped || "",
-        message: dynRes.message || "",
-        dynamic: dynRes.dynamic || null,
+        skipped: dynRes.skipped || (prepared ? "" : "blocked"),
+        message: dynRes.message || (prepared ? "" : "动态内容受发送规则限制"),
+        dynamic: prepared?.post || null,
+        text: prepared?.text,
         uid: uid,
         roomName: await resolveStreamerName(room || { uid: uid }, config)
       });

@@ -4,16 +4,7 @@ const { getBatchRoomInfo, getBatchStatusByUids, resolveUidByRoomId, isBiliUrl } 
 const { loadConfig, saveConfig, roomSetting, withConfigLock, DEFAULT_MESSAGE_TEMPLATE, DEFAULT_OFFLINE_TEMPLATE,
   CHECK_INTERVAL_MIN, CHECK_INTERVAL_MAX } = require("./config");
 
-// 预编译正则
 const { getStreamerName } = require("./streamer-name");
-
-const RE_TITLE = /\{\{title\}\}/g;
-const RE_URL = /\{\{url\}\}/g;
-const RE_ROOMID = /\{\{roomId\}\}/g;
-const RE_NAME = /\{\{name\}\}/g;
-const RE_ROOMNAME = /\{\{roomName\}\}/g;
-const RE_COVER = /\{\{cover\}\}/g;
-const RE_DURATION = /\{\{duration\}\}/g;
 
 // 通知发送速率限制：同一监听对象（UID+群）最少间隔 30 秒发送一次通知
 var _lastNotifyTime = {};
@@ -70,18 +61,9 @@ function buildMessageFromTemplate(template, vars, atAll) {
   var cover = String(vars.cover || "");
   var duration = String(vars.duration || "");
 
+  const values = { title, url, roomId, name, roomName: name, cover, duration };
   function replaceText(str) {
-    // 用函数形式提供替换值：
-    // 1) 字符串替换值会解释 $&、$`、$' 等特殊序列（标题/名称可含任意文本）；
-    // 2) 依次在累积后的字符串上替换时，标题里的字面量占位符会被后续步骤二次替换
-    return str
-      .replace(RE_TITLE, function () { return title; })
-      .replace(RE_URL, function () { return url; })
-      .replace(RE_ROOMID, function () { return roomId; })
-      .replace(RE_NAME, function () { return name; })
-      .replace(RE_ROOMNAME, function () { return name; })
-      .replace(RE_COVER, function () { return cover; })
-      .replace(RE_DURATION, function () { return duration; });
+    return str.replace(/\{\{(title|url|roomId|name|roomName|cover|duration)\}\}/g, (_, key) => values[key]);
   }
 
   var imageMarker = "{{cover:image}}";
@@ -474,15 +456,19 @@ async function runLiveStatusCheck(onebotClient, overrideConfig) {
           liveNotified = false;
         } catch (e) {
           if (e?.code === "QQ_UNKNOWN") recordLiveDelivery(status, notifyKey, "offline", sessionKey, "unknown");
-          liveNotified = e?.code === "QQ_CAPACITY";
+          liveNotified = ["QQ_CAPACITY", "QQ_TEMPORARY"].includes(e?.code);
           if (liveNotified) delete _lastNotifyTime[notifyKey + ":offline"];
-          if (!["QQ_PAUSED", "QQ_EXPIRED", "QQ_UNAUTHORIZED", "QQ_STOPPED"].includes(e?.code)) {
+          if (["QQ_PAUSED", "QQ_EXPIRED", "QQ_UNAUTHORIZED", "QQ_STOPPED"].includes(e?.code)) {
+            console.info("[Notifier] 下播通知跳过，UID %s 群 %s [%s]", uid, room.groupId, e.code);
+          } else {
             errors++;
             console.warn("[Notifier] 下播通知未确认，UID %s 群 %s [%s]", uid, room.groupId, e?.code || "UNKNOWN");
           }
         }
+      } else {
+        // 即使此前没有发过开播提醒，也要保留到下一轮继续处理下播。
+        liveNotified = true;
       }
-      // 本轮发送预算已用尽：保持已通知状态，下一轮预算恢复后重试下播通知。
     }
 
     // 通知状态写回（按 UID+群 独立持久化）

@@ -269,14 +269,9 @@ function getMealImageFile(item, imageStyle) {
 
 function renderReplyTemplate(template, item, mealType) {
   var content = typeof template === "string" && template.trim() ? template : DEFAULT_REPLY_TEMPLATE;
-  return content
-    .replace(/\{\{mealType\}\}/g, mealType)
-    .replace(/\{\{mealName\}\}/g, item.name)
-    .replace(/\{\{mealDetails\}\}/g, typeof item.details === "string" ? item.details : "")
-    .slice(0, 2000)
-    .trim() || DEFAULT_REPLY_TEMPLATE
-      .replace(/\{\{mealType\}\}/g, mealType)
-      .replace(/\{\{mealName\}\}/g, item.name);
+  const values = { mealType, mealName: item.name, mealDetails: typeof item.details === "string" ? item.details : "" };
+  const render = value => value.replace(/\{\{(mealType|mealName|mealDetails)\}\}/g, (_, key) => values[key]);
+  return render(content).slice(0, 2000).trim() || render(DEFAULT_REPLY_TEMPLATE);
 }
 
 function getTodayMealReply(text, random, template, itemIndex, choicesOverride, imageStyle) {

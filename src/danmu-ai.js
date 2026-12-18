@@ -5,6 +5,7 @@ const { roomSetting, resolveDanmuAiProviderConfig, sanitizeDanmuAiSettings } = r
 const { getDanmuAiReply, buildDanmuUserContent } = require("./ai");
 const { createDanmuContextStore } = require("./danmu-context");
 const { sendDanmu, parseBiliCredentials, DanmuSendError } = require("./danmu-send");
+const { matchesRoom } = require("./room-match");
 const { safeErrorDetail } = require("./ai-diagnostics");
 
 const EVENT_TTL = 45000;
@@ -33,8 +34,8 @@ function extractDanmu(message) {
 function findTarget(session, config) {
   return (config.rooms || []).find(function (room) {
     if (roomSetting(room, "danmuAiEnabled", config) !== true) return false;
-    if (room.roomId) return !!(session.aliases && session.aliases.has(String(room.roomId)));
-    return positiveId(room.uid) && session.meta && String(session.meta.uid) === String(room.uid);
+    if (room.roomId && !session.aliases?.has(String(room.roomId))) return false;
+    return matchesRoom(room, session);
   });
 }
 
