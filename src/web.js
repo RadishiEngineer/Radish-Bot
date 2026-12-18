@@ -3,7 +3,7 @@
 const express = require("express");
 const path = require("path");
 const fs = require("fs");
-const { loadConfig, saveConfig, withConfigLock, DEFAULT_MESSAGE_TEMPLATE, DEFAULT_OFFLINE_TEMPLATE, DEFAULT_AI_LIVE_STATUS_TEMPLATE, DEFAULT_AI_DYNAMIC_TEMPLATE, DEFAULT_TODAY_MEAL_TEMPLATE, DEFAULT_TODAY_DRINK_TEMPLATE, DEFAULT_FOLLOWER_CHAMPAGNE_TEMPLATE, DEFAULT_FOLLOWER_MILESTONE_TEMPLATE, DEFAULT_FOLLOWER_BOARD_TEMPLATE, DEFAULT_FOLLOWER_BOARD_POSITIVE_TEMPLATE, DEFAULT_FOLLOWER_BOARD_NEGATIVE_TEMPLATE, DEFAULT_GUARD_MONITOR_TEMPLATE, GUARD_MONITOR_VARS, DEFAULT_LIVE_REPORT_TEMPLATE, DEFAULT_LIVE_REPORT_OPTIONS, sanitizeGuardMonitorTemplate, sanitizeLiveReportTemplate, sanitizeLiveReportOptions, DEFAULT_AI_PROVIDER_CONFIG, AI_PROVIDERS, CHECK_INTERVAL_MIN, CHECK_INTERVAL_MAX, TODAY_MEAL_ART_STYLES, TODAY_DRINK_ART_STYLES, sanitizeRoom, sanitizeSettings, sanitizeAiRules, sanitizeAiProviderConfig, sanitizeTodayMealMenus, sanitizeTodayDrinkMenus, sanitizeFollowerMilestones, roomSetting, isSafeAiBaseUrl } = require("./config");
+const { loadConfig, saveConfig, withConfigLock, DEFAULT_MESSAGE_TEMPLATE, DEFAULT_OFFLINE_TEMPLATE, DEFAULT_AI_LIVE_STATUS_TEMPLATE, DEFAULT_AI_DYNAMIC_TEMPLATE, DEFAULT_TODAY_MEAL_TEMPLATE, DEFAULT_TODAY_DRINK_TEMPLATE, DEFAULT_FOLLOWER_CHAMPAGNE_TEMPLATE, DEFAULT_FOLLOWER_MILESTONE_TEMPLATE, DEFAULT_FOLLOWER_BOARD_TEMPLATE, DEFAULT_FOLLOWER_BOARD_POSITIVE_TEMPLATE, DEFAULT_FOLLOWER_BOARD_NEGATIVE_TEMPLATE, DEFAULT_GUARD_MONITOR_TEMPLATE, GUARD_MONITOR_VARS, DEFAULT_LIVE_REPORT_TEMPLATE, DEFAULT_LIVE_REPORT_OPTIONS, sanitizeGuardMonitorTemplate, sanitizeLiveReportTemplate, sanitizeLiveReportOptions, DEFAULT_AI_PROVIDER_CONFIG, AI_PROVIDERS, CHECK_INTERVAL_MIN, CHECK_INTERVAL_MAX, TODAY_MEAL_ART_STYLES, TODAY_DRINK_ART_STYLES, sanitizeRoom, sanitizeRoomName, sanitizeSettings, sanitizeAiRules, sanitizeAiProviderConfig, sanitizeTodayMealMenus, sanitizeTodayDrinkMenus, sanitizeFollowerMilestones, roomSetting, isSafeAiBaseUrl } = require("./config");
 const { scrapeRecentDrinks } = require("./drink-scraper");
 const { scrapeRecentMeals } = require("./meal-scraper");
 const { resolveStreamerName } = require("./streamer-name");
@@ -20,7 +20,7 @@ const { QQSendError } = require("./qq-outbox");
 const { DEFAULT_MODERATION_WARNING, validateModerationSettings, safeImageUrl, safeImageFile } = require("./moderation");
 const { createDynamicsMonitor } = require("./dynamics");
 const { prepareDynamic, publicDynamic } = require("./dynamic-content");
-const { getRoomInfo, getRoomInfoByUid, getMasterInfo, getFollowerCount, isValidId, isBiliUrl, retryOnRateLimit } = require("./bilibili");
+const { getCachedRoomInfo, getCachedRoomInfoByUid, getPollingMasterInfo, getFollowerCount, retryOnRateLimit, isValidId, isBiliUrl } = require("./bilibili");
 const { getResourceDir } = require("./report-generator");
 const https = require("https");
 const dns = require("dns");
@@ -289,7 +289,7 @@ setInterval(function () {
       _eventRate.delete(entryE[0]);
     }
   }
-}, 120000);
+}, 120000).unref();
 
 // ===== 统一错误响应（不泄漏内部细节） =====
 function safeError(res, e) {
@@ -343,56 +343,26 @@ function mergeTodayMealMenus(existing, fetched) {
   return { menus: sanitizeTodayMealMenus(merged), addedCount: addedCount };
 }
 
-// ===== 房间信息缓存 =====
-const _roomInfoCache = new Map();
-const ROOM_CACHE_TTL = 30000;
-
-async function getCachedRoomInfo(roomId) {
-  var key = String(roomId);
-  var cached = _roomInfoCache.get(key);
-  var now = Date.now();
-  if (cached && (now - cached.ts) < ROOM_CACHE_TTL) {
-    return cached.info;
-  }
-  var info = await retryOnRateLimit(function () { return getRoomInfo(roomId); }, 6);
-  _roomInfoCache.set(key, { info: info, ts: Date.now() });
-  return info;
+// 只合并尚未完成的读取。无论成功或失败，下一次刷新都可以重新请求。
+function shareRead(read) {
+  const pending = new Map();
+  return function (key) {
+    if (!pending.has(key)) {
+      const task = Promise.resolve().then(() => read(key)).finally(() => pending.delete(key));
+      pending.set(key, task);
+    }
+    return pending.get(key);
+  };
 }
 
 setInterval(function () {
   var now = Date.now();
-  for (var entry of _roomInfoCache) {
-    if (now - entry[1].ts > ROOM_CACHE_TTL * 2) {
-      _roomInfoCache.delete(entry[0]);
-    }
-  }
-  for (var entry2 of _uidRoomInfoCache) {
-    if (now - entry2[1].ts > ROOM_CACHE_TTL * 2) {
-      _uidRoomInfoCache.delete(entry2[0]);
-    }
-  }
   for (var profile of _masterInfoCache) {
     if (!profile[1].pending && now - profile[1].lastUsed > MASTER_INFO_TTL * 24) {
       _masterInfoCache.delete(profile[0]);
     }
   }
-}, 60000);
-
-// ===== 主播 UID 状态缓存 =====
-const _uidRoomInfoCache = new Map();
-const UID_CACHE_TTL = 30000;
-
-async function getCachedRoomInfoByUid(uid, fresh = false) {
-  var key = String(uid);
-  var cached = _uidRoomInfoCache.get(key);
-  var now = Date.now();
-  if (!fresh && cached && (now - cached.ts) < UID_CACHE_TTL) {
-    return cached.info;
-  }
-  var info = await retryOnRateLimit(function () { return getRoomInfoByUid(key); }, 6);
-  _uidRoomInfoCache.set(key, { info: info, ts: Date.now() });
-  return info;
-}
+}, 60000).unref();
 
 // 头像按 UID 共用请求；短暂失败时保留上次成功的头像。
 const _masterInfoCache = new Map();
@@ -412,7 +382,7 @@ async function getCachedMasterInfo(uid) {
   if (entry.pending) return entry.pending;
   if (now < entry.nextLookup) return entry.info;
 
-  entry.pending = retryOnRateLimit(function () { return getMasterInfo(key); }, 6)
+  entry.pending = getPollingMasterInfo(key)
     .then(function (master) {
       entry.info = {
         face: master.face || entry.info.face || "",
@@ -430,11 +400,12 @@ async function getCachedMasterInfo(uid) {
 }
 
 // 控制列表查询并发，避免冷缓存时一口气用完 B 站请求额度。
-async function mapRoomStatuses(rooms, lookup) {
+async function mapRoomStatuses(rooms, lookup, canContinue = () => true) {
   var results = new Array(rooms.length);
   var next = 0;
   async function worker() {
     while (next < rooms.length) {
+      if (!canContinue()) throw Object.assign(new Error("查询超时，请稍后重试。"), { code: "CONFIG_BUSY" });
       var index = next++;
       results[index] = await lookup(rooms[index]);
     }
@@ -591,6 +562,9 @@ function createWebApp(onebotClient, opts) {
     }
   });
   registerBiliAuthRoutes(apiRouter, biliAuth);
+
+  // API 先匹配路由，避免每次刷新都到静态目录检查文件。
+  app.use("/api", apiRouter);
 
   // 静态文件
   app.use(express.static(path.join(__dirname, "..", "public"), {
@@ -817,7 +791,7 @@ function createWebApp(onebotClient, opts) {
     });
     if (!stillUsed) {
       delete status[room.uid];
-      _uidRoomInfoCache.delete(String(room.uid));
+      getCachedRoomInfoByUid.invalidate(String(room.uid));
     }
     if (status.__notified && typeof status.__notified === "object") {
       delete status.__notified[String(room.uid) + "@" + String(room.groupId || "")];
@@ -1163,10 +1137,10 @@ function createWebApp(onebotClient, opts) {
         return res.status(400).json({ ok: false, code: "UID_ROOM_MISMATCH", error: "主播UID与直播间房间号不属于同一人，请重新填写两项，或只填写其中一项" });
       }
 
-      var name = String(body.name || "").slice(0, 100).trim();
+      var name = sanitizeRoomName(body.name);
       // 备注为空时尝试自动获取主播名称（失败不阻塞添加）
       if (!name) {
-        name = String(verifiedRoomInfo.uname || "").slice(0, 100).trim();
+        name = sanitizeRoomName(verifiedRoomInfo.uname);
         if (!name) name = (await getCachedMasterInfo(uid)).uname || "";
       }
       var room = sanitizeRoom({ uid: uid, groupId: groupId, name: name, roomId: roomId, settings: readRoomSettings(body.settings) });
@@ -1208,7 +1182,7 @@ function createWebApp(onebotClient, opts) {
         config.rooms.splice(idx, 1);
         cleanupRoomRuntime(config, room);
         saveConfig(config, { strict: true });
-        if (room.roomId) _roomInfoCache.delete(room.roomId);
+        if (room.roomId) getCachedRoomInfo.invalidate(room.roomId);
         res.json({ ok: true, rooms: config.rooms.map(publicRoom) });
       } catch (e) {
         safeError(res, e);
@@ -1268,7 +1242,7 @@ function createWebApp(onebotClient, opts) {
       if (body.groupId !== undefined && groupTaken(config.rooms)) {
         return res.status(400).json({ ok: false, error: "该QQ群号已被其他监听对象使用" });
       }
-      if (body.name !== undefined) next.name = String(body.name || "").slice(0, 100).trim();
+      if (body.name !== undefined) next.name = sanitizeRoomName(body.name);
       var identityChanged = uid !== original.uid || roomId !== original.roomId;
       if ((hasUid || hasRoomId) && identityChanged) {
         var verified;
@@ -1336,8 +1310,8 @@ function createWebApp(onebotClient, opts) {
         }
         saveConfig(updated, { strict: true });
         if (next.uid !== room.uid || next.roomId !== room.roomId) {
-          if (room.roomId) _roomInfoCache.delete(String(room.roomId));
-          if (room.uid) _uidRoomInfoCache.delete(String(room.uid));
+          if (room.roomId) getCachedRoomInfo.invalidate(String(room.roomId));
+          if (room.uid) getCachedRoomInfoByUid.invalidate(String(room.uid));
         }
         if (opts.onConfigChange && typeof opts.onConfigChange === "function") opts.onConfigChange(updated);
         res.json({ ok: true, room: publicRoom(next), rooms: updated.rooms.map(publicRoom) });
@@ -1472,11 +1446,15 @@ function createWebApp(onebotClient, opts) {
     }
   });
 
+  const readConnection = shareRead(() => onebotClient.ping());
+  const readGroups = shareRead(() => onebotClient.getGroupList());
+  const readFollowers = shareRead(uid => retryOnRateLimit(() => getFollowerCount(uid)));
+
   // Keep the legacy API paths available to existing clients.
   apiRouter.get(["/onebot/status", "/napcat/status"], async function (req, res) {
     if (!onebotClient) return res.json({ ok: false, error: "OneBot 客户端未初始化" });
     try {
-      var result = await onebotClient.ping();
+      var result = await readConnection();
       if (result.ok) return res.json({ ok: true, data: result.data });
       res.json({ ok: false, error: result.error, diagnostic: "请检查 OneBot HTTP API 地址、访问令牌和 QQ 登录状态。" });
     } catch (e) {
@@ -1487,7 +1465,7 @@ function createWebApp(onebotClient, opts) {
   apiRouter.get(["/onebot/groups", "/napcat/groups"], async function (req, res) {
     if (!onebotClient) return res.status(500).json({ ok: false, error: "OneBot 客户端未初始化" });
     try {
-      var groups = await onebotClient.getGroupList();
+      var groups = await readGroups();
       res.json({ ok: true, groups: groups || [] });
     } catch (e) {
       safeError(res, e);
@@ -1550,7 +1528,7 @@ function createWebApp(onebotClient, opts) {
           var lastFace = (await getCachedMasterInfo(uid)).face || "";
           return { uid: uid, roomId: room.roomId || "", name: room.name, groupId: room.groupId, face: lastFace, error: "获取失败" };
         }
-      });
+      }, () => !res.destroyed);
       res.json({ ok: true, rooms: result });
     } catch (e) {
       safeError(res, e);
@@ -1566,7 +1544,7 @@ function createWebApp(onebotClient, opts) {
       var rooms = Array.isArray(config.rooms) ? config.rooms : [];
       var records = await mapRoomStatuses(rooms, async function (room) {
         var uid = await resolveRoomUid(room);
-        if (!uid) return null;
+        if (!uid) return { failed: true };
         try {
           var info = room.roomId
             ? await getCachedRoomInfo(room.roomId)
@@ -1575,10 +1553,14 @@ function createWebApp(onebotClient, opts) {
           var master = await getCachedMasterInfo(info.uid || uid);
           return { uid: String(info.uid || uid), name: String(room.name || ""), roomId: String(room.roomId || info.roomId || ""), info: info, master: master };
         } catch (e) {
-          return null;
+          return { failed: true };
         }
-      });
+      }, () => !res.destroyed);
 
+      const failedCount = records.filter(record => record?.failed).length;
+      if (failedCount && failedCount === rooms.length) {
+        return res.status(502).json({ ok: false, error: "直播状态暂时不可用，请稍后重试。" });
+      }
       var byUid = Object.create(null);
       for (var i = 0; i < records.length; i++) {
         var record = records[i];
@@ -1603,7 +1585,7 @@ function createWebApp(onebotClient, opts) {
         };
       });
       liveRooms.sort(function (a, b) { return b.online - a.online; });
-      res.json({ ok: true, liveRooms: liveRooms });
+      res.json({ ok: true, liveRooms: liveRooms, failedCount });
     } catch (e) {
       safeError(res, e);
     }
@@ -1625,7 +1607,7 @@ function createWebApp(onebotClient, opts) {
   apiRouter.post("/check", requireAdmin, async function (req, res) {
     try {
       // 检查直播状态
-      var result = await checkLiveStatus(onebotClient);
+      var result = await checkLiveStatus(onebotClient, undefined, () => !res.destroyed);
       // 检查主播动态并转发未转发的新动态
       var dyn = res.destroyed ? null : await dynamicsMonitor.checkAndForward(() => !res.destroyed);
       res.json({
@@ -1715,7 +1697,7 @@ function createWebApp(onebotClient, opts) {
       var roomSettingsIdentity = Object.fromEntries(ROOM_IDENTITY_FIELDS.map(key => [key, String(room[key] || "")]));
       var uid = room.uid || (await resolveRoomUid(room)) || null;
       if (!uid) return res.status(400).json({ ok: false, error: "无法获取主播UID" });
-      var info = await getCachedRoomInfoByUid(uid, true);
+      var info = await getCachedRoomInfoByUid.fresh(uid);
       var roomId = info.roomId || room.roomId || "";
 
       var roomInfoStatus = Number(info.liveStatus);
@@ -1987,7 +1969,7 @@ function createWebApp(onebotClient, opts) {
         var batch = uniqueRooms.slice(start, start + 3);
         await Promise.all(batch.map(async function (item) {
           try {
-            counts[item.uid] = await getFollowerCount(item.uid);
+            counts[item.uid] = await readFollowers(String(item.uid));
           } catch (e) {
             failed[item.uid] = true;
             console.error("[WebUI] 获取 UID " + item.uid + " 粉丝数失败: " + (e && e.message ? e.message : "未知错误"));
@@ -2132,6 +2114,40 @@ function createWebApp(onebotClient, opts) {
     return st;
   }
 
+  const previews = new Map();
+  async function renderPreview(room, config, opts) {
+    var base64 = null;
+    if (liveReport) {
+      try {
+        var preview = await liveReport.preview(String(room.uid || ""), opts);
+        if (preview && preview.base64) base64 = preview.base64;
+      } catch (e) { /* 回退到示例数据 */ }
+    }
+    if (!base64) {
+      var mockState = buildMockRecorderState(room, await resolveStreamerName(room, config));
+      var fallbackFace = "";
+      try {
+        var dir = await getResourceDir();
+        var facePath = path.join(dir, "face.png");
+        if (fs.existsSync(facePath)) fallbackFace = facePath;
+      } catch (e) { /* 保持空串 */ }
+      // 预览示例数据统一使用本地默认头像，避免空头像导致绘制失败
+      for (var k of ["danmuRank", "boxRank", "boxProfitRank", "giftRank", "scRank"]) {
+        for (var kk in mockState[k]) { if (!mockState[k][kk].f) mockState[k][kk].f = fallbackFace; }
+      }
+      for (var tier of ["governor", "commander", "captain"]) {
+        for (var uk in mockState.guardInfos[tier]) { if (!mockState.guardInfos[tier][uk].f) mockState.guardInfos[tier][uk].f = fallbackFace; }
+      }
+      var param = liveReport
+        ? liveReport.buildParam({ state: mockState }, opts, fallbackFace)
+        : null;
+      if (!param) throw new Error("直播报告模块未初始化");
+      var { generateLiveReport } = require("./report-generator");
+      base64 = await generateLiveReport(param, opts);
+    }
+    return Buffer.from(base64, "base64");
+  }
+
   // 直播报告图片预览：有采集数据用真实数据；否则用示例数据。返回 PNG。
   apiRouter.get("/live-report/preview-image", async function (req, res) {
     try {
@@ -2144,36 +2160,16 @@ function createWebApp(onebotClient, opts) {
       if (roomOptions && typeof roomOptions === "object" && !Array.isArray(roomOptions)) {
         opts = sanitizeLiveReportOptions(roomOptions, opts);
       }
-      var base64 = null;
-      if (liveReport) {
-        try {
-          var preview = await liveReport.preview(String(room.uid || ""), opts);
-          if (preview && preview.base64) base64 = preview.base64;
-        } catch (e) { /* 回退到示例数据 */ }
-      }
-      if (!base64) {
-        var mockState = buildMockRecorderState(room, await resolveStreamerName(room, config));
-        var fallbackFace = "";
-        try {
-          var dir = await getResourceDir();
-          var facePath = path.join(dir, "face.png");
-          if (fs.existsSync(facePath)) fallbackFace = facePath;
-        } catch (e) { /* 保持空串 */ }
-        // 预览示例数据统一使用本地默认头像，避免空头像导致绘制失败
-        for (var k of ["danmuRank", "boxRank", "boxProfitRank", "giftRank", "scRank"]) {
-          for (var kk in mockState[k]) { if (!mockState[k][kk].f) mockState[k][kk].f = fallbackFace; }
+      const previewKey = JSON.stringify([room.uid, room.roomId, room.groupId, room.name, opts]);
+      // 每次绘图会复制采集数据并分配画布。限制同时绘制的数量，不积压预览任务。
+      if (!previews.has(previewKey)) {
+        if (previews.size >= 2) {
+          return res.status(503).set("Retry-After", "2").json({ ok: false, error: "正在生成其他直播报告，请稍后重试。" });
         }
-        for (var tier of ["governor", "commander", "captain"]) {
-          for (var uk in mockState.guardInfos[tier]) { if (!mockState.guardInfos[tier][uk].f) mockState.guardInfos[tier][uk].f = fallbackFace; }
-        }
-        var param = liveReport
-          ? liveReport.buildParam({ state: mockState }, opts, fallbackFace)
-          : null;
-        if (!param) return res.status(500).json({ ok: false, error: "直播报告模块未初始化" });
-        var { generateLiveReport } = require("./report-generator");
-        base64 = await generateLiveReport(param, opts);
+        previews.set(previewKey, renderPreview(room, config, opts).finally(() => previews.delete(previewKey)));
       }
-      var buf = Buffer.from(base64, "base64");
+      const buf = await previews.get(previewKey);
+      if (res.destroyed) return;
       res.set("Content-Type", "image/png");
       res.set("Cache-Control", "no-store");
       res.send(buf);
@@ -2226,6 +2222,7 @@ function createWebApp(onebotClient, opts) {
 
     // DNS 预检：确认 hostname 解析到公网 IPv4（防向内网发起请求）
     var safe = await resolveAndCheckHost(hostname);
+    if (res.destroyed) return;
     if (!safe) {
       return res.status(403).send("host resolves to internal address");
     }
@@ -2238,8 +2235,14 @@ function createWebApp(onebotClient, opts) {
         "Referer": "https://live.bilibili.com/"
       },
       timeout: 10000,
+      signal: AbortSignal.timeout(20000),
       agent: _proxyAgent
     }, function (upstream) {
+      upstream.on("error", function () {
+        if (res.destroyed || res.writableEnded) return;
+        if (!res.headersSent) res.status(502).set("Cache-Control", "no-store").type("text").send("upstream error");
+        else res.destroy();
+      });
       if (upstream.statusCode !== 200) {
         res.status(upstream.statusCode).send("upstream error");
         upstream.resume();
@@ -2257,32 +2260,30 @@ function createWebApp(onebotClient, opts) {
           limited = true;
           proxyReq.destroy();
           if (!res.headersSent) res.status(413).send("response too large");
-          else res.end(); // headers 已发出：立即结束响应，避免客户端挂起等待
+          else res.destroy();
           return;
         }
-        res.write(chunk);
+        if (!res.write(chunk)) {
+          upstream.pause();
+          res.once("drain", () => upstream.resume());
+        }
       });
       upstream.on("end", function () {
         res.end();
       });
-      upstream.on("error", function () {
-        if (!res.headersSent) res.status(502).set("Cache-Control", "no-store").type("text").send("upstream error");
-        else res.destroy();
-      });
     });
 
+    res.once("close", () => { if (!res.writableFinished) proxyReq.destroy(); });
     proxyReq.on("error", function () {
+      if (res.destroyed || res.writableEnded) return;
       if (!res.headersSent) res.status(502).send("proxy error");
-      else res.end();
+      else res.destroy();
     });
     proxyReq.on("timeout", function () {
       proxyReq.destroy();
       if (!res.headersSent) res.status(504).send("proxy timeout");
     });
   });
-
-  // 挂载 API 路由
-  app.use("/api", apiRouter);
 
   return { app: app, port: port, biliAuth: biliAuth };
 }

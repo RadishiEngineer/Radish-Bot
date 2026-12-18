@@ -10,10 +10,10 @@
  */
 
 const { isDeepStrictEqual } = require("node:util");
-const { roomSetting, DEFAULT_AI_LIVE_STATUS_TEMPLATE, DEFAULT_AI_DYNAMIC_TEMPLATE, DEFAULT_TODAY_MEAL_TEMPLATE, DEFAULT_TODAY_DRINK_TEMPLATE } = require("./config");
+const { withConfigLock, roomSetting, DEFAULT_AI_LIVE_STATUS_TEMPLATE, DEFAULT_AI_DYNAMIC_TEMPLATE, DEFAULT_TODAY_MEAL_TEMPLATE, DEFAULT_TODAY_DRINK_TEMPLATE } = require("./config");
 const { bindingKey } = require("./room-match");
 const { getAiReply, getAiImageContent, AI_FALLBACK_REPLY } = require("./ai");
-const { getRoomInfo, getRoomInfoByUid, resolveUidByRoomId } = require("./bilibili");
+const { getCachedRoomInfo, getCachedRoomInfoByUid, resolveUidByRoomId } = require("./bilibili");
 const { getStreamerName, resolveStreamerName } = require("./streamer-name");
 const { MEALS, getTodayMealType, getTodayMealReply } = require("./today-meals");
 const { isSpecialMealAccount, getSpecialMealChoices, SPECIAL_REPLY_TEMPLATE } = require("./special-today-meals");
@@ -149,12 +149,12 @@ async function getLiveStatusReply(room, config) {
   var info;
   // 有房间号时优先使用房间接口；它能正确区分未开播、直播和轮播。
   if (room.roomId) {
-    info = await getRoomInfo(room.roomId);
+    info = await getCachedRoomInfo.fresh(room.roomId);
     if (room.uid && info.uid && String(info.uid) !== String(room.uid)) {
-      info = await getRoomInfoByUid(room.uid);
+      info = await getCachedRoomInfoByUid.fresh(room.uid);
     }
   } else if (room.uid) {
-    info = await getRoomInfoByUid(room.uid);
+    info = await getCachedRoomInfoByUid.fresh(room.uid);
   } else {
     throw new Error("监听对象缺少房间号和主播UID");
   }
@@ -342,7 +342,7 @@ function createEventHandler(onebotClient, getConfig, dynamicsMonitor, saveRuntim
   var groupQueues = new Map();
   var moderator = createModerator(onebotClient, getAiImageContent);
 
-  // 回复冷却记录：key = groupId:type, value = 上次回复时间戳
+  // 回复冷却按绑定和指令类型隔离，新绑定不会沿用旧指令的冷却时间。
   var cooldownMap = {};
 
   // 从一轮中尚未出现的菜品里抽取；清空后才重新洗牌。状态由调用方持久化，
@@ -387,11 +387,6 @@ function createEventHandler(onebotClient, getConfig, dynamicsMonitor, saveRuntim
     return selected;
   }
 
-  function persistTodayMealRuntime(config) {
-    if (typeof saveRuntimeConfig !== "function") return;
-    try { saveRuntimeConfig(config); } catch (e) { console.error("[今日三餐] 抽取进度保存失败"); }
-  }
-
   // 饮品和三餐同样保证每群一轮内不重复；菜单改动后由签名自动开启新一轮。
   function takeTodayDrinkIndex(config, gid, choices) {
     choices = Array.isArray(choices) && choices.length ? choices : DRINKS;
@@ -414,9 +409,22 @@ function createEventHandler(onebotClient, getConfig, dynamicsMonitor, saveRuntim
     return selected;
   }
 
-  function persistTodayDrinkRuntime(config) {
-    if (typeof saveRuntimeConfig !== "function") return;
-    try { saveRuntimeConfig(config); } catch (e) { console.error("[今日饮品] 抽取进度保存失败"); }
+  async function drawForRoom(expectedBinding, gid, runtimeKey, draw) {
+    try {
+      return await withConfigLock(async () => {
+        const latest = getConfig();
+        const current = findRoomByGroup(latest, gid);
+        if (!current || bindingKey(current) !== expectedBinding) return null;
+        const config = { ...latest, runtime: { ...latest.runtime,
+          [runtimeKey]: structuredClone(latest.runtime?.[runtimeKey] || {}) } };
+        const index = draw(config);
+        if (typeof saveRuntimeConfig === "function") await saveRuntimeConfig(config);
+        return index;
+      });
+    } catch (_) {
+      console.warn("[群聊菜单] 抽取进度保存失败");
+      return null;
+    }
   }
 
   // 获取机器人自身 QQ 号（懒加载 + 缓存）
@@ -448,8 +456,8 @@ function createEventHandler(onebotClient, getConfig, dynamicsMonitor, saveRuntim
 
   // 检查冷却：同一群同一类型在冷却时间内不重复回复
   // 返回 true 表示允许回复（并记录本次时间），false 表示冷却中
-  function canReply(gid, type, cooldownSec) {
-    var key = String(gid) + ":" + type;
+  function canReply(expectedBinding, type, cooldownSec) {
+    var key = expectedBinding + ":" + type;
     var now = Date.now();
     var cooldownMs = (cooldownSec > 0 ? cooldownSec : 0) * 1000;
     if (cooldownMap[key] && (now - cooldownMap[key]) < cooldownMs) {
@@ -464,7 +472,8 @@ function createEventHandler(onebotClient, getConfig, dynamicsMonitor, saveRuntim
   // 会把配置了更长冷却（上限 3600 秒）的记录提前删掉，使长冷却形同虚设。
   var cleaner = setInterval(function () {
     var maxMs = 600000;
-    var cfgSnapshot = typeof getConfig === "function" ? getConfig() : null;
+    var cfgSnapshot;
+    try { cfgSnapshot = getConfig(); } catch (_) { return; }
     if (cfgSnapshot) {
       var candidates = [
         Number(cfgSnapshot.aiCooldownSec),
@@ -526,7 +535,7 @@ function createEventHandler(onebotClient, getConfig, dynamicsMonitor, saveRuntim
   }
 
   // 处理单条事件
-  function processEvent(payload, receivedAt = Date.now()) {
+  function processEvent(payload, receivedAt = Date.now(), expectedBinding) {
     try {
       if (!payload || typeof payload !== "object") return Promise.resolve();
       var config = getConfig();
@@ -540,7 +549,12 @@ function createEventHandler(onebotClient, getConfig, dynamicsMonitor, saveRuntim
       var expiresAt = Math.min(occurredAt + 60_000, receivedAt + 45_000);
       if (Date.now() >= expiresAt || occurredAt > receivedAt + 30_000) return Promise.resolve();
       var anchorWithoutMention = false;
+      function stillBound() {
+        const target = findRoomByGroup(getConfig(), gid);
+        return !!target && bindingKey(target) === expectedBinding;
+      }
       function replyToEvent(reply, replyId, source = "qq-reply") {
+        if (!stillBound()) return Promise.resolve(false);
         var id = messageId(payload.message_id);
         return sendReply(gid, reply, replyId, { source, room, occurredAt, expiresAt, dedupeMs: 120_000,
           allowed: function () {
@@ -567,7 +581,8 @@ function createEventHandler(onebotClient, getConfig, dynamicsMonitor, saveRuntim
       // 找到该群对应的监听对象（QQ 群唯一）
       var room = findRoomByGroup(config, gid);
       if (!room) return Promise.resolve();
-      const expectedBinding = bindingKey(room);
+      expectedBinding ??= bindingKey(room);
+      if (bindingKey(room) !== expectedBinding) return Promise.resolve();
       var cooldownSec = roomSetting(room, "aiCooldownSec", config);
       var atReplyText = roomSetting(room, "aiAtReply", config);
       var pokeReplyText = roomSetting(room, "aiPokeReply", config);
@@ -584,8 +599,8 @@ function createEventHandler(onebotClient, getConfig, dynamicsMonitor, saveRuntim
           if (!sid) return;
           var targetId = String(payload.target_id != null ? payload.target_id : "");
           // 必须有 target_id，且必须是机器人自己，才响应
-          if (!targetId || targetId !== sid) return;
-          if (!canReply(gid, "poke", cooldownSec)) return;
+          if (!targetId || targetId !== sid || !stillBound()) return;
+          if (!canReply(expectedBinding, "poke", cooldownSec)) return;
           console.log("[AI托管] 群 " + gid + "：收到戳一戳（用户 " + String(payload.user_id || "?") + "），回复预设文案");
           return replyToEvent(pokeReplyText, undefined, "poke");
         });
@@ -593,7 +608,7 @@ function createEventHandler(onebotClient, getConfig, dynamicsMonitor, saveRuntim
 
       // ===== 群消息 @ 机器人（独立冷却） =====
       if (payload.post_type === "message" && payload.message_type === "group") {
-        return getSelfId().then(function (sid) {
+        return getSelfId().then(async function (sid) {
           if (!sid) return;
           if (qqId(payload.user_id) === sid) return;
           var msg = payload.message;
@@ -651,13 +666,14 @@ function createEventHandler(onebotClient, getConfig, dynamicsMonitor, saveRuntim
                 : MEALS[todayMealType];
               mealTemplate = roomSetting(room, "todayMealTemplate", config) || DEFAULT_TODAY_MEAL_TEMPLATE;
             }
-            if (!canReply(gid, "today-meals", mealCooldownSec)) return;
-            var mealIndex = takeTodayMealIndex(config, gid, todayMealType, choices, specialMealAccount ? "special" : "");
+            if (!canReply(expectedBinding, "today-meals", mealCooldownSec)) return;
+            var mealIndex = await drawForRoom(expectedBinding, gid, "todayMeals", current =>
+              takeTodayMealIndex(current, gid, todayMealType, choices, specialMealAccount ? "special" : ""));
+            if (mealIndex === null) return;
             var todayMealReply = getTodayMealReply(userText, null, mealTemplate, mealIndex, choices,
               specialMealAccount ? "unappetizing" : "");
             console.log("[今日三餐] 群 " + gid + "：用户 " + String(payload.user_id || "?") + " 触发「" +
               todayMealReply.mealType + "」，抽中 " + todayMealReply.mealName);
-            persistTodayMealRuntime(config);
             return replyToEvent(todayMealReply, replyMessageId, "meal");
           }
           // “今日饮品”同样是本地确定性功能，不依赖 AI 托管；仅响应规定的三个命令。
@@ -666,18 +682,19 @@ function createEventHandler(onebotClient, getConfig, dynamicsMonitor, saveRuntim
             var drinkCooldownSec = Number(roomSetting(room, "todayDrinkCooldownSec", config));
             if (!isFinite(drinkCooldownSec) || drinkCooldownSec < 0) drinkCooldownSec = 3;
             drinkCooldownSec = Math.min(3600, drinkCooldownSec);
-            if (!canReply(gid, "today-drinks", drinkCooldownSec)) return;
+            if (!canReply(expectedBinding, "today-drinks", drinkCooldownSec)) return;
             var drinkMenus = roomSetting(room, "todayDrinkMenus", config);
             var drinkChoices = Array.isArray(drinkMenus) && drinkMenus.length ? drinkMenus : DRINKS;
-            var drinkIndex = takeTodayDrinkIndex(config, gid, drinkChoices);
+            var drinkIndex = await drawForRoom(expectedBinding, gid, "todayDrinks", current =>
+              takeTodayDrinkIndex(current, gid, drinkChoices));
+            if (drinkIndex === null) return;
             var todayDrinkReply = getTodayDrinkReply(userText, null, roomSetting(room, "todayDrinkTemplate", config) || DEFAULT_TODAY_DRINK_TEMPLATE, drinkIndex, drinkChoices);
             console.log("[今日饮品] 群 " + gid + "：用户 " + String(payload.user_id || "?") + " 触发饮品抽取，抽中 " + todayDrinkReply.drinkName);
-            persistTodayDrinkRuntime(config);
             return replyToEvent(todayDrinkReply, replyMessageId, "drink");
           }
           // 主播使用独立冷却，普通成员不能占用主播的回复机会；共用同群队列防并发乱序。
           var replyCooldown = anchorAuto && !atMe ? Math.max(5, Number(cooldownSec) || 0) : cooldownSec;
-          if (!canReply(gid, identity === "anchor" ? "anchor:" + qqId(payload.user_id) : "at", replyCooldown)) return;
+          if (!canReply(expectedBinding, identity === "anchor" ? "anchor:" + qqId(payload.user_id) : "at", replyCooldown)) return;
 
           // 状态查询是独立功能：即使 AI 托管关闭，也允许通过 @ 机器人获取实时数据。
           // 直播状态、最新动态和视频投稿必须由实时数据回答，不能交由 AI 猜测。
@@ -707,8 +724,9 @@ function createEventHandler(onebotClient, getConfig, dynamicsMonitor, saveRuntim
             var providerConfig = room.settings && room.settings.aiProviderConfig;
             var rolePrompt = roomSetting(room, "aiRolePrompt", config);
             var sessionKey = qqId(payload.user_id) && payload.sub_type !== "anonymous" ? String(gid) + ":" + qqId(payload.user_id) : "";
-            var fingerprint = conversations.fingerprint([rolePrompt, anchorQQ, identity, providerConfig || config.aiProviderConfig]);
+            var fingerprint = conversations.fingerprint([room.uid, room.roomId, rolePrompt, anchorQQ, identity, providerConfig || config.aiProviderConfig]);
             return conversations.quote(gid, msg, onebotClient).then(function (quotedMessage) {
+              if (!stillBound()) return;
               var context = {
                 aiProviderConfig: providerConfig,
                 rolePrompt: rolePrompt,
@@ -726,7 +744,7 @@ function createEventHandler(onebotClient, getConfig, dynamicsMonitor, saveRuntim
                   " 已完成" + (presetReply ? "预设" : "AI") + "回复");
                 var latest = getConfig();
                 var target = findRoomByGroup(latest, gid);
-                if (!target || roomSetting(target, "aiEnabled", latest) !== true) return;
+                if (!target || bindingKey(target) !== expectedBinding || roomSetting(target, "aiEnabled", latest) !== true) return;
                 if (!allowedQQText(reply, roomSetting(target, "moderationBlockedWords", latest))) {
                   if (atMe || quotedCache?.bot) return replyToEvent(AI_FALLBACK_REPLY, replyMessageId, "ai");
                   return;
@@ -749,13 +767,13 @@ function createEventHandler(onebotClient, getConfig, dynamicsMonitor, saveRuntim
     return Promise.resolve();
   }
 
-  function enqueueReply(payload, receivedAt) {
+  function enqueueReply(payload, receivedAt, expectedBinding) {
     var key = String(payload.group_id);
     var queue = groupQueues.get(key) || { tail: Promise.resolve(), count: 0 };
     if (queue.count >= 20) return Promise.resolve();
     queue.count++;
     groupQueues.set(key, queue);
-    var task = queue.tail.then(function () { return processEvent(payload, receivedAt); });
+    var task = queue.tail.then(function () { return processEvent(payload, receivedAt, expectedBinding); });
     queue.tail = task.catch(function () {}).finally(function () {
       queue.count--;
       if (!queue.count && groupQueues.get(key) === queue) groupQueues.delete(key);
@@ -769,6 +787,8 @@ function createEventHandler(onebotClient, getConfig, dynamicsMonitor, saveRuntim
     var config = getConfig();
     var room = findRoomByGroup(config, payload.group_id);
     if (!room) return;
+    // 在第一次异步等待前记住绑定，避免队列中的旧指令落到改绑后的对象。
+    const expectedBinding = bindingKey(room);
     var command = adminCommands && room.settings?.adminModeEnabled === true && parseAdminCommand(payload.message);
     var reserved = false;
     if (command && payload.message.some(function (segment) { return segment.type === "at"; })) {
@@ -780,7 +800,7 @@ function createEventHandler(onebotClient, getConfig, dynamicsMonitor, saveRuntim
       var sid = await getSelfId(verifyLogin);
       config = getConfig();
       room = findRoomByGroup(config, payload.group_id);
-      if (!room) return;
+      if (!room || bindingKey(room) !== expectedBinding) return;
       reserved = room.settings?.adminModeEnabled === true && !!sid && payload.message.some(function (segment) {
         return segment.type === "at" && qqId(segment.data?.qq) === sid;
       });
@@ -792,20 +812,32 @@ function createEventHandler(onebotClient, getConfig, dynamicsMonitor, saveRuntim
     }
     if (conversations.duplicate(payload.group_id, payload.message_id)) return Promise.resolve();
     if (roomSetting(room, "moderationEnabled", config) !== true) {
-      if (!reserved) return enqueueReply(payload, receivedAt);
+      if (!reserved) return enqueueReply(payload, receivedAt, expectedBinding);
       return;
     }
     // 群管理在 AI 的串行队列之外执行，慢速模型回复或队列满不会延误文字撤回。
     return getSelfId().then(function (sid) {
       if (!sid || qqId(payload.user_id) === sid) return;
+      config = getConfig();
+      room = findRoomByGroup(config, payload.group_id);
+      if (!room || bindingKey(room) !== expectedBinding) return;
+      if (roomSetting(room, "moderationEnabled", config) !== true) {
+        if (!reserved) return enqueueReply(payload, receivedAt, expectedBinding);
+        return;
+      }
       var settings = {};
       ["moderationEnabled", "moderationOcrEnabled", "moderationOcrMinConfidence", "moderationAiFallbackEnabled", "moderationBlockedWords", "moderationWarningTemplate", "moderationWarningCooldownSec"].forEach(function (key) {
         settings[key] = roomSetting(room, key, config);
       });
       settings.aiProviderConfig = room.settings && room.settings.aiProviderConfig;
       settings.globalAiProviderConfig = config.aiProviderConfig;
-      return moderator.check(payload, settings).then(function (handled) {
-        if (!handled && !reserved) return enqueueReply(payload, receivedAt);
+      function canModerate() {
+        const latest = getConfig();
+        const target = findRoomByGroup(latest, payload.group_id);
+        return !!target && bindingKey(target) === expectedBinding && roomSetting(target, "moderationEnabled", latest) === true;
+      }
+      return moderator.check(payload, settings, canModerate).then(function (handled) {
+        if (!handled && !reserved) return enqueueReply(payload, receivedAt, expectedBinding);
       });
     });
   }

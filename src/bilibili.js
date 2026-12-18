@@ -144,6 +144,8 @@ function fetchJson(url, extraHeaders) {
       method: "GET",
       headers: headers,
       timeout: 10000,
+      // Socket inactivity alone doesn't cover a queued request or a slow trickle.
+      signal: AbortSignal.timeout(15000),
       agent: agent,
       // Node 的 http.request 本身不跟随重定向（maxRedirects 是 follow-redirects
       // 库的选项，此处传了也无效果）；下方 3xx 分支显式拒绝，才是真正的防护
@@ -292,6 +294,61 @@ async function getMasterInfo(uid, { requireMatchingUid = false } = {}) {
   };
 }
 
+// 管理页可复用最近 30 秒的成功查询。轮询只能复用本轮开始后发起的查询，
+// 或者仍在等待网络的请求，避免同一次观测被算作连续两次开播或下播。
+let lookupSequence = 0;
+function cachedRoomLookup(lookup) {
+  const cache = new Map();
+  async function read(id, after = 0) {
+    const key = String(id);
+    const cached = cache.get(key);
+    if (cached?.pending) return cached.pending;
+    if (cached && cached.sequence > after && Date.now() < cached.expiresAt) return cached.info;
+    const entry = { sequence: ++lookupSequence };
+    cache.delete(key);
+    cache.set(key, entry);
+    if (cache.size > MAX_BATCH_ROOMS * 2) cache.delete(cache.keys().next().value);
+    try {
+      entry.pending = retryOnRateLimit(() => lookup(key));
+      entry.info = await entry.pending;
+      entry.expiresAt = Date.now() + 30000;
+      return entry.info;
+    } catch (error) {
+      if (cache.get(key) === entry) cache.delete(key);
+      throw error;
+    } finally {
+      delete entry.pending;
+    }
+  }
+  read.invalidate = id => cache.delete(String(id));
+  read.fresh = id => read(id, Infinity);
+  return read;
+}
+const getCachedRoomInfo = cachedRoomLookup(getRoomInfo);
+const getCachedRoomInfoByUid = cachedRoomLookup(getRoomInfoByUid);
+
+const masterProfiles = new Map();
+const MASTER_PROFILE_TTL = 5 * 60 * 1000;
+
+function getPollingMasterInfo(uid) {
+  const key = String(uid);
+  const cached = masterProfiles.get(key);
+  if (cached && cached.expiresAt > Date.now()) return cached.profile;
+  const entry = { expiresAt: Infinity };
+  entry.profile = retryOnRateLimit(() => getMasterInfo(uid)).then(info => {
+    if (info.uname) entry.expiresAt = Date.now() + MASTER_PROFILE_TTL;
+    else if (masterProfiles.get(key) === entry) masterProfiles.delete(key);
+    return info;
+  }, error => {
+    if (masterProfiles.get(key) === entry) masterProfiles.delete(key);
+    throw error;
+  });
+  masterProfiles.delete(key);
+  masterProfiles.set(key, entry);
+  if (masterProfiles.size > MAX_BATCH_ROOMS * 2) masterProfiles.delete(masterProfiles.keys().next().value);
+  return entry.profile;
+}
+
 /**
  * 获取用户公开粉丝数。
  * 该接口不需要 Cookie；仅保存汇总数字，不读取粉丝名单。
@@ -317,7 +374,7 @@ async function getFollowerCount(uid) {
 /**
  * 批量获取直播间状态（限制并发 + 输入数量限制）
  */
-async function getBatchRoomInfo(rooms) {
+async function getBatchRoomInfo(rooms, canContinue = () => true) {
   var results = new Map();
   var MAX_CONCURRENT = 3;
 
@@ -328,20 +385,14 @@ async function getBatchRoomInfo(rooms) {
     rooms = rooms.slice(0, MAX_BATCH_ROOMS);
   }
 
-  for (var i = 0; i < rooms.length; i += MAX_CONCURRENT) {
+  const started = lookupSequence;
+  for (var i = 0; i < rooms.length && canContinue(); i += MAX_CONCURRENT) {
     var batch = rooms.slice(i, i + MAX_CONCURRENT);
     var batchPromises = batch.map(function (room) {
-      return retryOnRateLimit(function () { return getRoomInfo(room.roomId); })
-        .then(function (info) {
-          return retryOnRateLimit(function () { return getMasterInfo(info.uid); }).then(function (master) {
-            info.face = master.face;
-            info.uname = master.uname;
-          }).catch(function () {
-            info.face = "";
-            info.uname = "";
-          }).then(function () {
-            results.set(String(room.roomId), info);
-          });
+      return getCachedRoomInfo(room.roomId, started)
+        .then(async function (info) {
+          const master = await getPollingMasterInfo(info.uid).catch(() => ({}));
+          results.set(String(room.roomId), { ...info, face: master.face || "", uname: master.uname || "" });
         })
         .catch(function () {
           // 错误信息泛化，不暴露内部细节
@@ -438,24 +489,23 @@ function sleepMs(ms) {
   return new Promise(function (resolve) { setTimeout(resolve, ms); });
 }
 
-// 批量查询路径专用：请求被全局限流拒绝（"请求过于频繁"）时按递增间隔排队重试，
-// 保证大量监听对象时在限流窗口内逐个完成，而不是整轮随机失败。其它错误原样抛出。
-async function retryOnRateLimit(fn, maxAttempts) {
-  var attempts = maxAttempts || 10;
-  var lastErr = null;
-  for (var i = 0; i < attempts; i++) {
-    try {
-      return await fn();
-    } catch (e) {
-      lastErr = e;
-      if (e && e.message === "请求过于频繁" && i < attempts - 1) {
-        await sleepMs(100 * (i + 1));
-        continue;
-      }
-      throw e;
+// 并发读取按到达顺序等待本地配额，避免多个计时器反复争抢同一个空位。
+// 只排队到发起请求为止。网络传输仍可并行，由 fetchJson 核对实际配额。
+let rateLimitTail = Promise.resolve();
+async function retryOnRateLimit(fn, maxAttempts = 10) {
+  const deadline = Date.now() + maxAttempts * REQ_RATE_WINDOW_MS;
+  const start = rateLimitTail.then(async () => {
+    while (_requestTimes.length >= REQ_RATE_MAX) {
+      const now = Date.now();
+      const delay = _requestTimes[0] + REQ_RATE_WINDOW_MS - now;
+      if (delay <= 0) break;
+      if (now + delay > deadline) throw new Error("请求过于频繁");
+      await sleepMs(delay);
     }
-  }
-  throw lastErr;
+    return { response: fn() };
+  });
+  rateLimitTail = start.then(() => undefined, () => undefined);
+  return (await start).response;
 }
 
 // 判断错误是否可重试（风控/网络瞬时错误）
@@ -586,10 +636,11 @@ async function getUserDynamics(uid, cookie) {
 
     var res;
     try {
-      res = await fetchJson(apiUrl, headers);
+      res = await retryOnRateLimit(() => fetchJson(apiUrl, headers));
     } catch (e) {
       var nmsg = e && e.message ? String(e.message) : "";
-      lastError = new Error("动态接口请求被拦截(疑似被B站风控，或Cookie无效/过期)");
+      if (nmsg === "请求过于频繁") throw new Error("动态接口暂缓：本地 B 站请求额度已用尽");
+      lastError = new Error("动态接口请求失败" + (nmsg ? "（" + nmsg + "）" : ""));
       if (isRetryableError(nmsg) && attempt < 2) continue;
       throw lastError;
     }
@@ -675,7 +726,7 @@ async function getRoomInfoByUid(uid) {
   // 直播中：补充 live_time（开播时间，用于下播通知时长）与最新标题/封面
   if (liveStatus === 1 && roomId) {
     try {
-      var detail = await getRoomInfo(roomId);
+      var detail = await getCachedRoomInfo.fresh(roomId);
       result.liveTime = detail.liveTime || "";
       if (detail.title) result.title = detail.title;
       if (detail.cover) result.cover = detail.cover;
@@ -692,7 +743,7 @@ async function getRoomInfoByUid(uid) {
  * @param {Array<string|number>} uids
  * @returns {Promise<Map<string, object>>} key = uid 字符串
  */
-async function getBatchStatusByUids(uids) {
+async function getBatchStatusByUids(uids, canContinue = () => true) {
   var results = new Map();
   var MAX_CONCURRENT = 3;
 
@@ -711,19 +762,14 @@ async function getBatchStatusByUids(uids) {
     console.warn("[Bilibili] UID 数量超过单轮查询上限（" + MAX_BATCH_ROOMS + "），仅查询前 " + MAX_BATCH_ROOMS + " 个");
   }
 
-  for (var i = 0; i < unique.length; i += MAX_CONCURRENT) {
+  const started = lookupSequence;
+  for (var i = 0; i < unique.length && canContinue(); i += MAX_CONCURRENT) {
     var batch = unique.slice(i, i + MAX_CONCURRENT);
     var batchPromises = batch.map(function (u) {
-      return retryOnRateLimit(function () { return getRoomInfoByUid(u); })
+      return getCachedRoomInfoByUid(u, started)
         .then(async function (info) {
-          try {
-            var master = await retryOnRateLimit(function () { return getMasterInfo(u); });
-            info.uname = master.uname;
-            info.face = master.face;
-          } catch (e) {
-            info.uname = "";
-          }
-          results.set(u, info);
+          const master = await getPollingMasterInfo(u).catch(() => ({}));
+          results.set(u, { ...info, face: master.face || "", uname: master.uname || "" });
         })
         .catch(function () {
           results.set(u, { error: "获取失败" });
@@ -741,7 +787,7 @@ async function getBatchStatusByUids(uids) {
 async function resolveUidByRoomId(roomId) {
   if (!roomId) return null;
   try {
-    var info = await getRoomInfo(roomId);
+    var info = await getCachedRoomInfo.fresh(roomId);
     return info && info.uid ? String(info.uid) : null;
   } catch (e) {
     return null;
@@ -750,6 +796,9 @@ async function resolveUidByRoomId(roomId) {
 
 
 module.exports = {
+  getCachedRoomInfo,
+  getCachedRoomInfoByUid,
+  getPollingMasterInfo,
   getRoomInfo: getRoomInfo,
   getMasterInfo: getMasterInfo,
   getFollowerCount: getFollowerCount,

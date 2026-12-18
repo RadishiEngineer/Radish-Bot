@@ -10,6 +10,7 @@
  */
 
 var _loaded = null;
+let renderTail = Promise.resolve();
 
 function ensureLoaded() {
   if (!_loaded) {
@@ -34,7 +35,14 @@ async function getResourceDir() {
  * @param {object} options 直播报告内容选项（LiveReport 模型的 camelCase 字段）
  * @returns {Promise<string>} 报告 PNG 的 Base64 字符串
  */
-async function generateLiveReport(param, options) {
+function generateLiveReport(param, options) {
+  // 预览和自动报告共享原生画布内存，按提交顺序绘制，失败不阻断下一份。
+  const task = renderTail.then(() => renderReport(param, options));
+  renderTail = task.then(() => undefined, () => undefined);
+  return task;
+}
+
+async function renderReport(param, options) {
   var loaded = await ensureLoaded();
   var LiveReport = loaded.mod.LiveReport;
   var opts = Object.assign({ enabled: true }, options || {});

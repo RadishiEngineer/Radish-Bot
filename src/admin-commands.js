@@ -1,5 +1,7 @@
 "use strict";
 
+const { bindingKey } = require("./room-match");
+
 const { qqId, messageId, parseAnchorQQs } = require("./ai-conversation");
 const { roomSetting } = require("./config");
 const { LOG_PAGE_WINDOW_MS } = require("./bot-log");
@@ -113,9 +115,16 @@ function createAdminCommands({ onebotClient, log, reboot, getConfig, now = Date.
 
   async function execute(groupId, sender, command, config, room, selfId, id, occurredAt) {
     const expiresAt = occurredAt + MAX_EVENT_AGE_SEC * 1000;
+    const expectedBinding = bindingKey(room);
+    function allowed() {
+      const latest = getConfig();
+      const targets = latest?.rooms?.filter(item => String(item.groupId) === String(groupId)) || [];
+      return latest?.adminCommandsEnabled !== false && targets.length === 1 &&
+        bindingKey(targets[0]) === expectedBinding && isRoomAdmin(targets[0], sender);
+    }
     let replyAttempts = 0;
     const reply = text => onebotClient.sendGroupMsg(groupId, textMessage(text), {
-      source: "admin-reply", eventId: ["admin-reply", id, replyAttempts++], occurredAt, expiresAt, dedupeMs: 300_000
+      source: "admin-reply", room, allowed, eventId: ["admin-reply", id, replyAttempts++], occurredAt, expiresAt, dedupeMs: 300_000
     });
     try {
       if (command.name === "/help") return await reply(HELP);
@@ -130,10 +139,7 @@ function createAdminCommands({ onebotClient, log, reboot, getConfig, now = Date.
           await reply("已接受重启请求。当前任务保存完成后，Bot 即将重新启动。").catch(() => {});
           const started = await request(async () => {
             const login = await onebotClient.getLoginInfo().catch(() => null);
-            const latest = getConfig();
-            const targets = latest?.rooms?.filter(item => String(item.groupId) === String(groupId)) || [];
-            return !!latest && qqId(login?.user_id) === selfId && latest.adminCommandsEnabled !== false &&
-              latest.adminRebootEnabled !== false && targets.length === 1 && isRoomAdmin(targets[0], sender);
+            return qqId(login?.user_id) === selfId && getConfig()?.adminRebootEnabled !== false && allowed();
           });
           if (!started) await reply("重启已取消。管理员权限、全局设置或 Bot 登录状态已变化。");
         } catch (_) {
@@ -155,7 +161,7 @@ function createAdminCommands({ onebotClient, log, reboot, getConfig, now = Date.
       }
       try {
         const result = await onebotClient.sendPrivateMsg(sender, textMessage(contents), {
-          source: "admin-logs", groupId, eventId: ["admin-logs", groupId, command.name, command.page],
+          source: "admin-logs", groupId, allowed, eventId: ["admin-logs", groupId, command.name, command.page],
           occurredAt, expiresAt, dedupeMs: 60_000
         });
         if (result?.duplicate) return await reply("该页日志近期已私发给发令账号。");

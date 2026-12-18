@@ -36,7 +36,7 @@ export function isDrawableImage(img) {
  * @param {any} src 图片来源
  * @returns {Promise<CanvasImage>} 加载后的图片
  */
-export async function loadImage(src) {
+export async function loadImage(src, signal) {
     if (src == null) {
         throw new Error("图片来源为空");
     }
@@ -55,11 +55,20 @@ export async function loadImage(src) {
             return nativeLoadImage(Buffer.from(src.slice(src.indexOf(",") + 1), "base64"));
         }
         if (src.startsWith("http://") || src.startsWith("https://")) {
-            const response = await fetch(src);
-            if (!response.ok) {
-                throw new Error(`读取网络图片失败: ${src} (${response.status})`);
+            const response = await fetch(src, { signal: signal ?? AbortSignal.timeout(8000) });
+            const limit = 5 * 1024 * 1024;
+            if (!response.ok || !response.body || Number(response.headers.get("content-length")) > limit) {
+                await response.body?.cancel();
+                throw new Error("读取网络图片失败或超出大小限制");
             }
-            return nativeLoadImage(Buffer.from(await response.arrayBuffer()));
+            const chunks = [];
+            let size = 0;
+            for await (const chunk of response.body) {
+                size += chunk.length;
+                if (size > limit) throw new Error("网络图片超出大小限制");
+                chunks.push(chunk);
+            }
+            return nativeLoadImage(Buffer.concat(chunks, size));
         }
         return nativeLoadImage(fs.readFileSync(src));
     }

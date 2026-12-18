@@ -5,6 +5,7 @@ const { loadConfig, saveConfig, roomSetting, withConfigLock, DEFAULT_MESSAGE_TEM
   CHECK_INTERVAL_MIN, CHECK_INTERVAL_MAX } = require("./config");
 
 const { getStreamerName } = require("./streamer-name");
+const { bindingKey } = require("./room-match");
 
 // 通知发送速率限制：同一监听对象（UID+群）最少间隔 30 秒发送一次通知
 var _lastNotifyTime = {};
@@ -141,32 +142,58 @@ function recordLiveDelivery(status, key, type, session, outcome) {
  * 通知状态（liveNotified）按 "UID@群号" 独立存储（runtime.status.__notified），
  * 使同一主播被多个群监听时，每个群都能独立收到开播/下播通知。
  *
- * 整个检查周期持有配置互斥锁：
- * - 定时轮询与 WebUI"立即检查"可能并发调用本函数，并发时会互相覆盖
- *   __notified 标记（后写者把先写者的"已通知"改回"未通知"），下一轮即重复发送；
- * - 与动态转发、粉丝采样等同样"load→处理→save"的任务串行，
- *   避免旧快照落盘回滚 runtime.status 造成重复通知（监听列表越多越易触发）。
+ * 同一个引擎的定时和手动检查共享一轮观测，避免并发请求绕过连续两轮防抖。
+ * 网络采样不持有配置锁。投递与写回在锁内重新读取最新配置。
  */
-function checkLiveStatus(onebotClient, overrideConfig) {
-  return withConfigLock(function () {
-    return runLiveStatusCheck(onebotClient, overrideConfig);
+const runningChecks = new Map();
+function checkLiveStatus(onebotClient, overrideConfig, canContinue = () => true) {
+  if (overrideConfig) return sampleLiveStatus(onebotClient, overrideConfig, canContinue);
+  const current = runningChecks.get(onebotClient);
+  if (current && !current.cancelled) {
+    current.callers.add(canContinue);
+    return current.promise;
+  }
+  const round = { callers: new Set([canContinue]) };
+  function active() {
+    for (const caller of round.callers) if (caller()) return true;
+    round.cancelled = true;
+    return false;
+  }
+  round.promise = sampleLiveStatus(onebotClient, undefined, active).finally(() => {
+    if (runningChecks.get(onebotClient) === round) runningChecks.delete(onebotClient);
+  });
+  runningChecks.set(onebotClient, round);
+  return round.promise;
+}
+
+function skipLiveCheck(skipped) {
+  return { checked: 0, notified: 0, errors: 0, skipped };
+}
+
+async function sampleLiveStatus(onebotClient, overrideConfig, canContinue) {
+  const config = overrideConfig || await withConfigLock(loadConfig);
+  if (!canContinue()) return skipLiveCheck("cancelled");
+  if (!config.enabled) return skipLiveCheck("disabled");
+  if (!config.rooms?.length) return skipLiveCheck("no_rooms");
+  const bindings = new Set(config.rooms.map(bindingKey));
+  const sample = await collectLiveStatus(config.rooms, canContinue);
+  if (!sample || !canContinue()) return skipLiveCheck("cancelled");
+  return withConfigLock(() => {
+    if (!canContinue()) return skipLiveCheck("cancelled");
+    const latest = overrideConfig || loadConfig();
+    if (!latest.enabled) return skipLiveCheck("disabled");
+    const rooms = latest.rooms.filter(room => bindings.has(bindingKey(room)));
+    if (!rooms.length) return skipLiveCheck("no_rooms");
+    return applyLiveStatus(onebotClient, latest, rooms, sample, canContinue, !overrideConfig);
   });
 }
 
-async function runLiveStatusCheck(onebotClient, overrideConfig) {
-  var config = overrideConfig || loadConfig();
+async function applyLiveStatus(onebotClient, config, rooms, sample, canContinue, persist) {
+  const { roomInfos, infos, legacyUidMap } = sample;
   var configuredInterval = Number(config.checkInterval || process.env.CHECK_INTERVAL);
   var pollInterval = configuredInterval >= CHECK_INTERVAL_MIN && configuredInterval <= CHECK_INTERVAL_MAX
     ? configuredInterval : 30_000;
   var deliveryWindow = Math.max(120_000, pollInterval + 60_000);
-
-  if (!config.enabled) {
-    return { checked: 0, notified: 0, errors: 0, skipped: "disabled" };
-  }
-
-  if (!config.rooms || config.rooms.length === 0) {
-    return { checked: 0, notified: 0, errors: 0, skipped: "no_rooms" };
-  }
 
   // 使用无原型对象作为 status，防止原型污染
   var status = Object.create(null);
@@ -187,65 +214,18 @@ async function runLiveStatusCheck(onebotClient, overrideConfig) {
   // 旧版本把 liveNotified 存在 status[uid] 里（同 UID 多群会互相阻塞），
   // 这里在进入主循环前，把每个群的旧标记搬到 __notified[uid@群]，
   // 避免主循环中先处理的群覆盖共享 status[uid] 导致后续群迁移失败。
-  if (config.rooms) {
-    var mrooms = config.rooms;
-    for (var mri = 0; mri < mrooms.length; mri++) {
-      var mroom = mrooms[mri];
-      var muid = mroom.uid ? String(mroom.uid) : null;
-      if (!muid) continue;
-      var oldSt = status[muid] || legacyRoomStatus(mroom.roomId, muid);
-      if (oldSt && oldSt.liveNotified) {
-        if (!status.__notified || typeof status.__notified !== "object") {
-          status.__notified = Object.create(null);
-        }
-        var mnk = muid + "@" + String(mroom.groupId || "");
-        if (status.__notified[mnk] === undefined) {
-          status.__notified[mnk] = true;
-        }
+  for (const mroom of rooms) {
+    if (!mroom.uid) continue;
+    const muid = String(mroom.uid);
+    const oldSt = status[muid] || legacyRoomStatus(mroom.roomId, muid);
+    if (oldSt?.liveNotified) {
+      if (!status.__notified || typeof status.__notified !== "object") {
+        status.__notified = Object.create(null);
       }
-    }
-  }
-
-  // ===== 收集查询目标 =====
-  // 有房间号时优先按房间查询，才能准确区分未开播(0)、直播(1)、轮播(2)；
-  // 仅旧记录缺少房间号时才回退到 UID 接口。
-  var uidList = [];
-  var uidSeen = {};
-  var roomTargets = [];
-  var roomIdSeen = {};
-  var legacyRoomIds = [];
-  for (var ri = 0; ri < config.rooms.length; ri++) {
-    var room = config.rooms[ri];
-    if (room.roomId) {
-      var roomIdKey = String(room.roomId);
-      if (!roomIdSeen[roomIdKey]) {
-        roomIdSeen[roomIdKey] = true;
-        roomTargets.push({ roomId: roomIdKey });
+      const mnk = muid + "@" + String(mroom.groupId || "");
+      if (status.__notified[mnk] === undefined) {
+        status.__notified[mnk] = true;
       }
-    }
-    if (room.uid && !room.roomId) {
-      var u = String(room.uid);
-      if (!uidSeen[u]) { uidSeen[u] = true; uidList.push(u); }
-    } else if (!room.uid && room.roomId) {
-      legacyRoomIds.push(String(room.roomId));
-    }
-  }
-  var roomInfos = await getBatchRoomInfo(roomTargets);
-  var infos = await getBatchStatusByUids(uidList);
-  // 旧房间号兼容：查询房间信息反查 UID
-  var legacyUidMap = {};
-  for (var li = 0; li < legacyRoomIds.length; li++) {
-    var rid = legacyRoomIds[li];
-    if (uidSeen["legacy:" + rid]) continue;
-    uidSeen["legacy:" + rid] = true;
-    var directInfo = roomInfos.get(rid);
-    var legacyUid = directInfo && !directInfo.error && directInfo.uid
-      ? String(directInfo.uid)
-      : await resolveUidByRoomId(rid);
-    if (legacyUid) {
-      // 仅记录 UID 映射即可：旧房间必有 roomId，主循环一律走 roomInfos（按房间号
-      // 批量查询的结果），这里再按 UID 查一次只会白白消耗限流配额、结果无人消费
-      legacyUidMap[rid] = legacyUid;
     }
   }
 
@@ -274,8 +254,8 @@ async function runLiveStatusCheck(onebotClient, overrideConfig) {
   var globalSendCount = 0;
   var MAX_SENDS_PER_CYCLE = 5;
 
-  for (var ri2 = 0; ri2 < config.rooms.length; ri2++) {
-    var room = config.rooms[ri2];
+  for (var ri2 = 0; ri2 < rooms.length && canContinue(); ri2++) {
+    var room = rooms[ri2];
     var uid = room.uid ? String(room.uid) : (legacyUidMap[String(room.roomId)] || null);
     if (!uid) {
       recordLiveCheck(room, true);
@@ -391,17 +371,22 @@ async function runLiveStatusCheck(onebotClient, overrideConfig) {
           name: getStreamerName(room, config, roomInfo)
         }, atAllLive);
 
-        try {
-          if (!overrideConfig && (prevStatus.liveStatus !== 1 || !prevStatus.sessionStartedAt) &&
-              !status[key]?.pendingSessionStart && !observation.sessionPrepared) {
-            status[key] = { ...prevStatus, pendingSessionStart: sessionKey };
-            config.runtime.status = status;
-            saveConfig(config, { strict: true });
-            observation.sessionPrepared = true;
+        if (persist && (prevStatus.liveStatus !== 1 || !prevStatus.sessionStartedAt) &&
+            !status[key]?.pendingSessionStart && !observation.sessionPrepared) {
+          status[key] = { ...prevStatus, pendingSessionStart: sessionKey };
+          config.runtime.status = status;
+          try { await saveConfig(config, { strict: true }); }
+          catch (error) {
+            delete _lastNotifyTime[notifyKey + ":live"];
+            throw error;
           }
+          observation.sessionPrepared = true;
+        }
+        if (!canContinue()) break;
+        try {
           var liveDelivery = await onebotClient.sendGroupMsg(room.groupId, liveMsg, {
             source: "live", room, eventId: ["live", uid, sessionKey],
-            occurredAt: Math.min(sessionKey, liveObservedAt), expiresAt: liveDeadline
+            occurredAt: Math.min(sessionKey, liveObservedAt), expiresAt: liveDeadline, allowed: canContinue
           });
           recordLiveDelivery(status, notifyKey, "live", sessionKey, "sent");
           if (!liveDelivery?.duplicate) {
@@ -412,9 +397,11 @@ async function runLiveStatusCheck(onebotClient, overrideConfig) {
           liveNotified = true;
         } catch (e) {
           if (e?.code === "QQ_UNKNOWN") recordLiveDelivery(status, notifyKey, "live", sessionKey, "unknown");
-          liveNotified = e?.code !== "QQ_CAPACITY";
+          liveNotified = canContinue() && !["QQ_CAPACITY", "QQ_TEMPORARY"].includes(e?.code);
           if (!liveNotified) delete _lastNotifyTime[notifyKey + ":live"];
-          if (!["QQ_PAUSED", "QQ_EXPIRED", "QQ_UNAUTHORIZED", "QQ_STOPPED"].includes(e?.code)) {
+          if (["QQ_PAUSED", "QQ_EXPIRED", "QQ_UNAUTHORIZED", "QQ_STOPPED"].includes(e?.code)) {
+            console.info("[Notifier] 开播通知跳过，UID %s 群 %s [%s]", uid, room.groupId, e.code);
+          } else {
             errors++;
             console.warn("[Notifier] 开播通知未确认，UID %s 群 %s [%s]", uid, room.groupId, e?.code || "UNKNOWN");
           }
@@ -445,7 +432,7 @@ async function runLiveStatusCheck(onebotClient, overrideConfig) {
           var offlineDelivery = await onebotClient.sendGroupMsg(room.groupId, offlineMsg, {
             source: "offline", room, eventId: ["offline", uid, sessionKey],
             occurredAt: offlineObservedAt,
-            expiresAt: offlineDeadline
+            expiresAt: offlineDeadline, allowed: canContinue
           });
           recordLiveDelivery(status, notifyKey, "offline", sessionKey, "sent");
           if (!offlineDelivery?.duplicate) {
@@ -456,7 +443,7 @@ async function runLiveStatusCheck(onebotClient, overrideConfig) {
           liveNotified = false;
         } catch (e) {
           if (e?.code === "QQ_UNKNOWN") recordLiveDelivery(status, notifyKey, "offline", sessionKey, "unknown");
-          liveNotified = ["QQ_CAPACITY", "QQ_TEMPORARY"].includes(e?.code);
+          liveNotified = !canContinue() || ["QQ_CAPACITY", "QQ_TEMPORARY"].includes(e?.code);
           if (liveNotified) delete _lastNotifyTime[notifyKey + ":offline"];
           if (["QQ_PAUSED", "QQ_EXPIRED", "QQ_UNAUTHORIZED", "QQ_STOPPED"].includes(e?.code)) {
             console.info("[Notifier] 下播通知跳过，UID %s 群 %s [%s]", uid, room.groupId, e.code);
@@ -504,14 +491,35 @@ async function runLiveStatusCheck(onebotClient, overrideConfig) {
   }
 
   // 将本地的 status 拷贝写回 config.runtime.status（否则新增字段不持久化）
-  status.__checks = checks;
+  status.__checks = canContinue() && rooms.length === config.rooms.length ? checks : { ...status.__checks, ...checks };
   config.runtime.status = status;
 
-  if (!overrideConfig) {
-    saveConfig(config);
+  if (persist) {
+    await saveConfig(config);
   }
 
-  return { checked: config.rooms.length, notified: notified, errors: errors, liveEnded: liveEnded };
+  return { checked: ri2, notified: notified, errors: errors, liveEnded: liveEnded };
+}
+
+async function collectLiveStatus(rooms, canContinue) {
+  // 房间号接口可以区分轮播和未开播，缺少房间号时才回退到 UID。
+  const roomIds = new Set(), uids = new Set(), legacy = new Set();
+  for (const room of rooms) {
+    if (room.roomId) {
+      roomIds.add(String(room.roomId));
+      if (!room.uid) legacy.add(String(room.roomId));
+    } else if (room.uid) uids.add(String(room.uid));
+  }
+  const roomInfos = await getBatchRoomInfo(Array.from(roomIds, roomId => ({ roomId })), canContinue);
+  if (!canContinue()) return;
+  const infos = await getBatchStatusByUids([...uids], canContinue);
+  const legacyUidMap = Object.create(null);
+  for (const id of legacy) {
+    if (!canContinue()) return;
+    const info = roomInfos.get(id);
+    legacyUidMap[id] = info && !info.error && info.uid ? String(info.uid) : await resolveUidByRoomId(id);
+  }
+  return { roomInfos, infos, legacyUidMap };
 }
 
 module.exports = {

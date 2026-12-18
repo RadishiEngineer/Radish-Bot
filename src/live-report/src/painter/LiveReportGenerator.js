@@ -67,14 +67,21 @@ export class LiveReportGenerator {
      */
     static async generate(param, model) {
         const width = 1000;
-        const height = 100000;
+        const height = 4096;
         const topBlank = 75;
         const margin = 50;
+        // 同一份报告共用头像加载期限，单张头像失效时仍能生成整份报告。
+        const deadline = AbortSignal.timeout(8000);
+        let fallback;
+        const loadFace = async src => {
+            try { return await loadImage(src, deadline); }
+            catch { return fallback ??= loadImage(config.resourcePath("face.png")); }
+        };
 
         const generator = new PicGenerator(width, height);
         const pic = generator.setPos(margin, topBlank + margin)
             .drawRoundedRectangle(0, topBlank, width, height - topBlank, 35, Color.WHITE)
-            .copyBottom(35);
+            .copyBottom(35, Color.WHITE);
 
         // 标题
         pic.drawChapter("直播报告");
@@ -208,7 +215,7 @@ export class LiveReportGenerator {
 
         // 弹幕排行
         if (model.danmuRanking) {
-            const faces = await Promise.all((param.danmu_ranking_faces ?? []).map(loadImage));
+            const faces = await Promise.all((param.danmu_ranking_faces ?? []).map(loadFace));
             const unames = param.danmu_ranking_unames ?? [];
             const counts = param.danmu_ranking_counts ?? [];
 
@@ -224,7 +231,7 @@ export class LiveReportGenerator {
 
         // 盲盒数量排行
         if (model.boxRanking) {
-            const faces = await Promise.all((param.box_ranking_faces ?? []).map(loadImage));
+            const faces = await Promise.all((param.box_ranking_faces ?? []).map(loadFace));
             const unames = param.box_ranking_unames ?? [];
             const counts = param.box_ranking_counts ?? [];
 
@@ -240,7 +247,7 @@ export class LiveReportGenerator {
 
         // 盲盒盈亏排行
         if (model.boxProfitRanking) {
-            const faces = await Promise.all((param.box_profit_ranking_faces ?? []).map(loadImage));
+            const faces = await Promise.all((param.box_profit_ranking_faces ?? []).map(loadFace));
             const unames = param.box_profit_ranking_unames ?? [];
             const counts = param.box_profit_ranking_counts ?? [];
 
@@ -256,7 +263,7 @@ export class LiveReportGenerator {
 
         // 礼物排行
         if (model.giftRanking) {
-            const faces = await Promise.all((param.gift_ranking_faces ?? []).map(loadImage));
+            const faces = await Promise.all((param.gift_ranking_faces ?? []).map(loadFace));
             const unames = param.gift_ranking_unames ?? [];
             const counts = param.gift_ranking_counts ?? [];
 
@@ -272,7 +279,7 @@ export class LiveReportGenerator {
 
         // SC（醒目留言）排行
         if (model.scRanking) {
-            const faces = await Promise.all((param.sc_ranking_faces ?? []).map(loadImage));
+            const faces = await Promise.all((param.sc_ranking_faces ?? []).map(loadFace));
             const unames = param.sc_ranking_unames ?? [];
             const counts = param.sc_ranking_counts ?? [];
 
@@ -296,7 +303,7 @@ export class LiveReportGenerator {
                 pic.drawSection("本场开通大航海观众");
 
                 const guardListImg = await this.__getGuardList(
-                    pic, captainInfos, commanderInfos, governorInfos, pic.width - margin * 2
+                    pic, captainInfos, commanderInfos, governorInfos, pic.width - margin * 2, loadFace
                 );
                 pic.drawImgAlpha(pic.autoSizeImgByLimit(guardListImg, logoLimit));
             }
@@ -546,7 +553,7 @@ export class LiveReportGenerator {
     /**
      * 绘制大航海列表
      */
-    static async __getGuardList(pic, captains, commanders, governors, width) {
+    static async __getGuardList(pic, captains, commanders, governors, width, loadFace) {
         const faceSize = 150;
         const iconSize = Math.trunc(faceSize * 1.5);
         const textSize = 30;
@@ -579,7 +586,7 @@ export class LiveReportGenerator {
             }
 
             for (const line of group) {
-                const faces = await Promise.all(line.map(x => loadImage(x[0])));
+                const faces = await Promise.all(line.map(x => loadFace(x[0])));
                 const unames = line.map(x => x[1]);
                 const counts = line.map(x => x[2]);
                 if (!iconCache[i]) {

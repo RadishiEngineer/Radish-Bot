@@ -2364,13 +2364,20 @@ function formatLivePopularity(value) {
 }
 
 // 概览页展示的是主播，不是监听配置：即使后端意外返回重复项也再按 UID 兜底。
+var lastOverviewRooms = "";
+var lastOverviewTime = "";
 async function refreshOverviewLiveRooms() {
   var list = document.getElementById("live-rooms-list");
   var count = document.getElementById("live-room-count");
   if (!list || !count) return;
+  var gen = roomStatusGen;
+  var roomsKey = JSON.stringify(currentConfig.rooms.map(function (room) {
+    return [room.uid, room.roomId, room.groupId, room.name];
+  }));
   try {
     var result = await api("/api/overview/live-rooms");
-    if (!result.ok) return;
+    if (gen !== roomStatusGen) return;
+    if (!result.ok) throw new Error("直播状态获取失败");
     var seen = Object.create(null);
     var liveRooms = (Array.isArray(result.liveRooms) ? result.liveRooms : []).filter(function (room) {
       var uid = String(room && room.uid || "");
@@ -2378,12 +2385,14 @@ async function refreshOverviewLiveRooms() {
       seen[uid] = true;
       return true;
     });
-    count.textContent = liveRooms.length + " 位主播";
+    lastOverviewRooms = roomsKey;
+    lastOverviewTime = new Date().toLocaleTimeString("zh-CN", { hour12: false });
+    count.textContent = liveRooms.length + " 位主播" + (result.failedCount ? " · " + result.failedCount + " 个监听对象查询失败" : "");
     while (list.firstChild) list.removeChild(list.firstChild);
     if (!liveRooms.length) {
       var empty = document.createElement("div");
       empty.className = "empty-state";
-      empty.textContent = "当前没有正在直播的监听主播。";
+      empty.textContent = result.failedCount ? "成功查询的主播均未开播，部分主播状态未知。" : "当前没有正在直播的监听主播。";
       list.appendChild(empty);
       return;
     }
@@ -2438,7 +2447,13 @@ async function refreshOverviewLiveRooms() {
       list.appendChild(item);
     });
   } catch (e) {
+    if (gen !== roomStatusGen) return;
     console.error("刷新概览直播列表失败:", e);
+    if (lastOverviewRooms === roomsKey && list.firstChild) {
+      count.textContent = "刷新失败 · 显示 " + lastOverviewTime + " 的查询结果";
+      return;
+    }
+    lastOverviewRooms = "";
     count.textContent = "加载失败";
     while (list.firstChild) list.removeChild(list.firstChild);
     var empty = document.createElement("div");

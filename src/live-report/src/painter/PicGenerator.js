@@ -84,6 +84,7 @@ export class PicGenerator {
         this.__ROW_SPACE = 25;
 
         this.__bottomPic = null;
+        this.__extendColor = null;
     }
 
     __createContext() {
@@ -141,26 +142,46 @@ export class PicGenerator {
     /**
      * 拷贝指定高度的画布底部图片
      * 与 cropAndPasteBottom() 函数配合
-     * 在事先不能确定画布高度时，先创建一个高度极大的画布，内容绘制结束时剪裁底部多余区域并将底部图片粘贴回原位
+     * 高度未知时可指定背景色，随内容扩展画布，绘制结束后粘贴底部图片。
      *
      * @param {number} height 拷贝高度，从图片底部计算
      */
-    copyBottom(height) {
+    copyBottom(height, extendColor = null) {
         this.__bottomPic = cropTo(this.__canvas, 0, this.__height - height, this.__width, height);
+        this.__extendColor = extendColor;
         return this;
+    }
+
+    __ensureHeight(bottom) {
+        if (this.__extendColor === null) return;
+        const required = Math.ceil(bottom) + this.__bottomPic.height;
+        if (required <= this.__height) return;
+        if (required > 100000) throw new RangeError("直播报告超过画布高度上限");
+        const previous = this.__canvas;
+        const filledHeight = this.__height - this.__bottomPic.height;
+        this.__height = Math.min(100000, Math.max(required, Math.ceil(this.__height * 1.5)));
+        this.__canvas = createCanvas(this.__width, this.__height);
+        this.__ctx = this.__createContext();
+        this.__ctx.drawImage(previous, 0, 0);
+        // 覆盖旧画布的圆角底部，最终裁切时再贴回保存的圆角。
+        this.drawRectangle(0, filledHeight, this.__width, this.__height - filledHeight, this.__extendColor);
     }
 
     /**
      * 内容绘图结束后，根据当前绘图坐标剪裁多余的底部区域，并将事先拷贝的底部图片粘贴回底部
      */
     cropAndPasteBottom() {
+        this.__ensureHeight(this.y);
+        this.__extendColor = null;
         if (this.__bottomPic === null) {
             this.__canvas = cropTo(this.__canvas, 0, 0, this.__width, this.y);
+            this.__height = this.__canvas.height;
             this.__ctx = this.__createContext();
             return this;
         }
 
         this.__canvas = cropTo(this.__canvas, 0, 0, this.__width, this.y + this.__bottomPic.height);
+        this.__height = this.__canvas.height;
         this.__ctx = this.__createContext();
         this.drawImg(this.__bottomPic, [0, this.y]);
         return this;
@@ -239,6 +260,7 @@ export class PicGenerator {
      * 会自动移动绘图坐标至下次绘图适合位置，也可手动传入绘图坐标，手动传入时不会移动绘图坐标
      */
     drawImgAlpha(img, xy = null) {
+        this.__ensureHeight((xy?.[1] ?? this.y) + img.height);
         if (xy == null) {
             this.__ctx.drawImage(img, this.x, this.y);
             this.movePos(0, img.height + this.__ROW_SPACE);
@@ -252,6 +274,7 @@ export class PicGenerator {
      * 复现 PIL paste 的完全覆盖语义：先清空目标区域，再原样贴入源图
      */
     __pasteReplace(img, px, py) {
+        this.__ensureHeight(py + img.height);
         const x0 = Math.max(0, px);
         const y0 = Math.max(0, py);
         const x1 = Math.min(this.__width, px + img.width);
@@ -508,6 +531,7 @@ export class PicGenerator {
     }
 
     __drawText(text, color, x, y, font) {
+        this.__ensureHeight(y + font.size + this.__ROW_SPACE);
         this.__setFont(font);
         this.__ctx.fillStyle = cssColor(color);
         this.__ctx.fillText(text, x, y);
