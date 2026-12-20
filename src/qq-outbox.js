@@ -3,6 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { createHash } = require("node:crypto");
+const { createGuardLedger } = require("./guard-delivery");
 
 const WINDOW = 60_000;
 const ACCOUNT_LIMIT = 10;
@@ -21,7 +22,8 @@ class QQSendError extends Error {
   }
 }
 
-function createQQOutbox({ statePath, authorize = () => true, forcePause = false, updateState = () => ({}) } = {}) {
+function createQQOutbox({ statePath, guardStateDir, authorize = () => true, forcePause = false, updateState = () => ({}) } = {}) {
+  const guards = createGuardLedger(guardStateDir || (statePath && path.dirname(statePath)));
   let state = { paused: false, resumeAfter: 0, blocked: [], attempts: [], deliveries: {} };
   let storageFailed = false;
   if (statePath) {
@@ -173,7 +175,19 @@ function createQQOutbox({ statePath, authorize = () => true, forcePause = false,
       const writeAt = Date.now();
       if (writeAt >= job.expiresAt) throw new QQSendError("QQ_EXPIRED", "QQ 消息已过期");
       if (budgetReady(job, writeAt) > writeAt) throw new QQSendError("QQ_BUDGET_WAIT", "QQ 发送预算暂未恢复");
-      state.attempts.push({ at: writeAt, target: job.target });
+      if (job.guardIdentity && guards) {
+        let claimed;
+        try {
+          claimed = guards.claim(job.target, job.guardIdentity);
+        } catch (error) {
+          if (error.code === "EEXIST") throw new QQSendError("QQ_TEMPORARY", "上舰记录正在更新");
+          throw new QQSendError("QQ_STORAGE", "无法保存上舰投递记录");
+        }
+        if (!claimed) throw new QQSendError("QQ_GUARD_DUPLICATE", "该群已处理同一笔上舰");
+        job.guardClaimed = true;
+        if (Date.now() >= job.expiresAt) throw new QQSendError("QQ_EXPIRED", "QQ 消息已过期");
+      }
+      state.attempts.push({ at: Date.now(), target: job.target });
     } catch (error) {
       if (previous) state.deliveries[job.key] = previous;
       else if (job.key) delete state.deliveries[job.key];
@@ -193,6 +207,15 @@ function createQQOutbox({ statePath, authorize = () => true, forcePause = false,
         result = await job.dispatch(() => beforeWrite(job, retries));
       } catch (failure) {
         error = failure instanceof QQSendError ? failure : new QQSendError("QQ_UNKNOWN", "QQ 投递结果未知，请核对群消息");
+      }
+      if (error?.code === "QQ_GUARD_DUPLICATE") {
+        settle(job, null, { duplicate: true });
+        return;
+      }
+      // 只释放确定未发出的请求。回执不明时必须保留占用，不能自动重试。
+      if (job.guardClaimed && ["QQ_TEMPORARY", "QQ_CAPACITY", "QQ_EXPIRED"].includes(error?.code)) {
+        guards.release(job.target, job.guardIdentity);
+        job.guardClaimed = false;
       }
       if (error?.code === "QQ_BUDGET_WAIT") {
         if (queue.length >= QUEUE_LIMIT) {
@@ -267,6 +290,7 @@ function createQQOutbox({ statePath, authorize = () => true, forcePause = false,
     const key = eventId == null ? null : deliveryKey(target, eventId);
     const roomIdentity = room && { uid: String(room.uid || ""), roomId: String(room.roomId || "") };
     const job = { target, message, source, groupId, roomIdentity, allowed, occurredAt, expiresAt, dedupeMs, key,
+      guardIdentity: source === "guard" && metadata.guardIdentity,
       dispatch, waitForConnection, generation, writes: 0, retries: 0 };
     try {
       assertAllowed(job, now);
@@ -345,7 +369,15 @@ function createQQOutbox({ statePath, authorize = () => true, forcePause = false,
     try { persist(); } catch (_) { /* persist reports the storage fault */ }
   }
 
-  return { enqueue, control, status, setPaused, hasDelivery, stop };
+  function enrichGuard(identity) {
+    if (!guards) return;
+    try { guards.enrich(identity); }
+    catch (error) {
+      // 补全元数据失败时保留原记录，不能影响其他群的发送。
+      console.warn("[上舰监控] 补全投递记录失败 [%s]", error.code || "UNKNOWN");
+    }
+  }
+  return { enqueue, control, status, setPaused, hasDelivery, stop, enrichGuard };
 }
 
 module.exports = { createQQOutbox, QQSendError };

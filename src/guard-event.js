@@ -23,11 +23,17 @@ function parseGuard(message) {
   const layers = inner && typeof inner === "object" ? [inner, outer] : [outer];
   const sources = [];
   let guardLevel = 0, months = 0, startTime = 0;
+  let orderId = "";
   for (const data of layers) {
     const guard = data.guard_info;
     guardLevel ||= positive(data.guard_level) || positive(guard?.guard_level);
     months ||= positive(data.num) || positive(guard?.num) || positive(data.pay_info?.num);
     startTime ||= positive(data.start_time) || positive(guard?.start_time);
+    // 只读取明确的订单字段。消息 id、礼物 id 和月数不能作为订单号。
+    for (const value of [data.order_id, data.pay_info?.order_id, guard?.order_id]) {
+      if (typeof value === "string" && value.trim() && value.trim() !== "0") orderId ||= value.trim();
+      if (Number.isSafeInteger(value) && value > 0) orderId ||= String(value);
+    }
     sources.push(data, data.sender_uinfo, data.user_info, data.uinfo);
   }
   if (!GUARD_NAME[guardLevel]) return null;
@@ -51,7 +57,7 @@ function parseGuard(message) {
     const avatar = base?.face || source.face;
     if (typeof avatar === "string" && /^https?:\/\//.test(avatar)) face ||= avatar;
   }
-  return { event: { uid, username, guardLevel, num: months || 1, startTime }, face, hasMonths: !!months };
+  return { event: { uid, username, guardLevel, num: months || 1, startTime }, orderId, face, hasMonths: !!months };
 }
 
 // 同一笔购买的报告和通知共享查询。其他房间、等级或续费不能取消这笔查询。

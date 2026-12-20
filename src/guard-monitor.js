@@ -22,6 +22,7 @@
 const { loadConfig, roomSetting, DEFAULT_GUARD_MONITOR_TEMPLATE } = require("./config");
 
 const { parseGuard, GUARD_NAME, MATCH_WINDOW } = require("./guard-event");
+const { GUARD_TTL, guardIdentity, matchScore, complete, createNotice } = require("./guard-delivery");
 const { matchesRoom, bindingKey } = require("./room-match");
 const { getStreamerName } = require("./streamer-name");
 const GUARD_SHORT = { 1: "总", 2: "提", 3: "舰" };
@@ -69,28 +70,23 @@ function createGuardMonitor(onebotClient, getConfig, hub, resolveViewer) {
     return out;
   }
 
-  function noticeFor(roomId, ev, now) {
-    // 月数在不同协议包中可能不一致。同一观众、等级的两条消息都有时间时，必须严格匹配。
-    const viewer = ev.uid > 0 ? String(ev.uid) : "name:" + ev.username;
-    const userLevel = viewer + ":" + ev.guardLevel;
-    const startTime = Number(ev.startTime) || 0;
-    let match;
+  function noticeFor(roomId, ev, orderId, now) {
+    const identity = guardIdentity(roomId, ev, orderId, now);
+    let match, score = 0;
     for (const item of notices) {
-      if (!item.pending && now - item.updatedAt > MATCH_WINDOW) {
+      if (!item.pending && now - item.identity.at >= GUARD_TTL) {
         notices.delete(item);
         continue;
       }
-      if (item.roomId !== roomId || item.userLevel !== userLevel) continue;
-      if (item.startTime && startTime && item.startTime !== startTime) continue;
-      match = item;
+      const rank = matchScore(item.identity, identity);
+      if (rank && rank >= score) { match = item; score = rank; }
     }
     if (match) {
-      // 先到的包可能缺时间。补齐后，下一次有不同时间的续费可正常通知。
-      if (!match.startTime) match.startTime = startTime;
+      if (complete(match.identity, identity)) onebotClient.qqOutbox?.enrichGuard?.(match.identity);
       return match;
     }
     if (!ev.username) return null;
-    const notice = { roomId, userLevel, startTime, event: ev, groups: new Set(), pending: 0, updatedAt: now };
+    const notice = createNotice(identity, ev);
     notices.add(notice);
     return notice;
   }
@@ -98,17 +94,19 @@ function createGuardMonitor(onebotClient, getConfig, hub, resolveViewer) {
   // 处理一条弹幕 CMD：提取上舰事件并发送
   async function handleCmd(session, v) {
     const receivedAt = Date.now();
-    const ev = extractGuardEvent(v);
-    if (!ev) return;
+    const parsed = parseGuard(v);
+    if (!parsed) return;
+    const { event: ev, orderId } = parsed;
+    if (ev.startTime && receivedAt >= ev.startTime * 1000 + GUARD_TTL) return;
     let config = configLoader();
     let targets = findTargets(session, config);
     if (!targets.length) return;
     const roomId = session.actualRoomId;
-    let notice = noticeFor(roomId, ev, receivedAt);
+    let notice = noticeFor(roomId, ev, orderId, receivedAt);
     if (ev.username) resolveViewer?.(ev, roomId);
     else if (notice) return;
     else {
-      if (!ev.uid || !resolveViewer || (ev.startTime && receivedAt >= ev.startTime * 1000 + 45_000)) return;
+      if (!ev.uid || !resolveViewer) return;
       const anchorId = session.meta.uid;
       const bindings = new Set(targets.map(bindingKey));
       const profile = await resolveViewer(ev, roomId);
@@ -117,10 +115,9 @@ function createGuardMonitor(onebotClient, getConfig, hub, resolveViewer) {
       targets = findTargets(session, config).filter(room => bindings.has(bindingKey(room)));
       if (!targets.length) return;
       ev.username = profile.username;
-      notice = noticeFor(roomId, ev, Date.now());
+      notice = noticeFor(roomId, ev, orderId, Date.now());
     }
-    const key = notice.startTime > 0 ? notice.userLevel + ":" + notice.startTime : null;
-    const eventAt = notice.startTime * 1000 || receivedAt;
+    const eventAt = notice.identity.time * 1000 || receivedAt;
     const meta = session.meta;
     const anchor = getStreamerName(null, config, meta.uname === "未知主播" ? { uid: meta.uid } : meta);
     const info = { uname: anchor, roomId: session.actualRoomId };
@@ -141,8 +138,8 @@ function createGuardMonitor(onebotClient, getConfig, hub, resolveViewer) {
         const text = renderGuardTemplate(tpl, notice.event, info);
         const message = [{ type: "text", data: { text } }];
         const delivery = await onebotClient.sendGroupMsg(room.groupId, message, {
-          source: "guard", room, eventId: key && ["guard", session.actualRoomId, key],
-          occurredAt: eventAt, expiresAt: Math.min(receivedAt, eventAt) + 45_000, dedupeMs: 300_000
+          source: "guard", room, eventId: ["guard", roomId, notice.key], guardIdentity: notice.identity,
+          occurredAt: eventAt, expiresAt: Math.min(receivedAt, eventAt) + GUARD_TTL, dedupeMs: 300_000
         });
         sent = true;
         if (!delivery?.duplicate) console.info("[上舰监控] 已通知 群" + room.groupId);
@@ -154,7 +151,6 @@ function createGuardMonitor(onebotClient, getConfig, hub, resolveViewer) {
       } finally {
         // 同一事件再次到达时只补发失败的群。
         notice.pending--;
-        notice.updatedAt = Date.now();
         if (!sent) notice.groups.delete(String(room.groupId));
       }
     }));

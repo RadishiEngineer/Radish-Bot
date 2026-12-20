@@ -214,6 +214,7 @@ var onebotClient = new OneBotClient({
   token: ONEBOT_ACCESS_TOKEN,
   qqOutbox: {
     statePath: path.join(qqStateDirectory, "qq-outbox.json"),
+    guardStateDir: process.env.STREAM_ROBOT_GUARD_STATE_DIR,
     forcePause: process.env.QQ_SEND_PAUSED === "1",
     updateState: qqUpdateState,
     authorize: function ({ target, source, message, roomIdentity, groupId: adminGroup }) {
